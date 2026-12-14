@@ -33,8 +33,18 @@ jobs:
       # a mesma chave de assinatura em todas as versões, para o celular aceitar a atualização
       - uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: saque-debug-keystore-v1
+          path: ~/.saque-chave
+          key: saque-chave-v1
+
+      - name: Preparar a chave de assinatura
+        run: |
+          mkdir -p ~/.saque-chave
+          if [ ! -f ~/.saque-chave/saque.keystore ]; then
+            keytool -genkeypair -keystore ~/.saque-chave/saque.keystore -alias saque \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass saque-app -keypass saque-app -dname "CN=Saque"
+          fi
+          echo "SAQUE_KEYSTORE=$HOME/.saque-chave/saque.keystore" >> "$GITHUB_ENV"
 
       - name: Montar o APK
         working-directory: android

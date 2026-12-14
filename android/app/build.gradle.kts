@@ -15,9 +15,23 @@ android {
         versionName = "2.0.0"
     }
 
+    // chave própria guardada no GitHub (cache), para todas as versões terem a mesma assinatura
+    val chave = System.getenv("SAQUE_KEYSTORE")
+    signingConfigs {
+        create("saque") {
+            if (chave != null) {
+                storeFile = file(chave)
+                storePassword = "saque-app"
+                keyAlias = "saque"
+                keyPassword = "saque-app"
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            if (chave != null) signingConfig = signingConfigs.getByName("saque")
         }
     }
     compileOptions {

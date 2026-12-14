@@ -1,0 +1,3 @@
+Fontes Barlow e Barlow Condensed, de Jeremy Tribby.
+Licença SIL Open Font License 1.1: https://openfontlicense.org
+Copiadas do Google Fonts (subconjunto latino) para o app funcionar sem internet.

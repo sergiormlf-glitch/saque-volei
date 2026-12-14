@@ -4,8 +4,8 @@ const $ = id => document.getElementById(id);
 const CORES = [['Azul','#1E6FD9'],['Vermelho','#D7263D'],['Verde','#1F9D55'],['Amarelo','#E8B10E'],['Laranja','#F27F1B'],['Roxo','#7B3FC4'],['Branco','#E9EEF2'],['Preto','#2A2F36']];
 const PRE = 8, POS = 3; // segundos antes e depois de cada lance no corte
 const QUAL = {
-  alta:   { w:1920, h:1080, fps:60, bps:12e6 },
-  padrao: { w:1920, h:1080, fps:30, bps:8e6 },
+  alta:   { w:1920, h:1080, fps:60, bps:16e6 },
+  padrao: { w:1920, h:1080, fps:30, bps:12e6 },
   leve:   { w:1280, h:720,  fps:30, bps:4.5e6 }
 };
 const LS = 'saque.v1';
@@ -15,6 +15,8 @@ let estado;
 try { estado = JSON.parse(localStorage.getItem(LS)) || null; } catch { estado = null; }
 if (!estado || !Array.isArray(estado.jogos)) estado = { jogos: [], prefs: {} };
 estado.prefs = estado.prefs || {};
+// 1.2.3: o normal passa a ser 1080p a 30 quadros (mais luz por quadro = imagem mais limpa em ginásio)
+if (!estado.prefs.v123) { if (estado.prefs.qual === 'alta') estado.prefs.qual = 'padrao'; estado.prefs.v123 = true; try { localStorage.setItem(LS, JSON.stringify(estado)); } catch {} }
 function salvar() {
   try { localStorage.setItem(LS, JSON.stringify(estado)); }
   catch { toast('Não deu para salvar a lista de lances'); }
@@ -203,7 +205,7 @@ $('novo').onsubmit = async e => {
 /* ---------- gravação ---------- */
 let jogo = null, stream = null, track = null;
 let recState = 'parado', tick = null, wakeLock = null, hist = [], lados = false;
-let ignorarFimSet = -1, lentes = [], lenteIdx = 0, zoomEscolhido = null, avisoQuadros = false, ultimoPonto = -1e9;
+let ignorarFimSet = -1, lentes = [], lenteIdx = 0, principalIdx = -1, escolhendo = false, zoomEscolhido = null, avisoQuadros = false, ultimoPonto = -1e9;
 const gEl = $('grav');
 
 function telaCheia() {
@@ -232,7 +234,7 @@ async function entrarGravacao() {
   $('btSinc').hidden = pp === 'unico';
   $('palma').hidden = true;
   manterTela();
-  await abrirCamera();
+  await abrirCameraInicial();
   vigiarBateria();
 }
 
@@ -266,23 +268,60 @@ async function abrirCamera(deviceId) {
   $('preview').srcObject = stream;
   track.addEventListener('ended', interrompido);
   await ajustarImagem();
+  // zoom digital deixa a imagem borrada: sem escolha da pessoa, fica no 1× da lente
   if (zoomEscolhido != null) await aplicarZoom(zoomEscolhido).catch(() => {});
-  const s = track.getSettings ? track.getSettings() : {};
-  const cam = mostrarInfoCamera();
-  if (!avisoQuadros) {
-    const menor = Math.min(cam.w, cam.h);
-    if (menor && menor < q.h * 0.9) { avisoQuadros = true; toast(`Este celular abriu a câmera só em ${menor}p`); }
-    else if (jogo.qualidade === 'alta' && cam.fps && cam.fps < 50) { avisoQuadros = true; toast(`Câmera em ${menor}p a ${cam.fps} quadros: nitidez cheia, sem câmera lenta`); }
-  }
-  if (!lentes.length) {
+  else {
     try {
-      const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-      const tras = devs.filter(d => /back|tras|rear|environment/i.test(d.label));
-      lentes = tras.length > 1 ? tras : [];
-      if (s.deviceId) { const i = lentes.findIndex(d => d.deviceId === s.deviceId); if (i >= 0) lenteIdx = i; }
+      const zc = (track.getCapabilities ? track.getCapabilities() : {}).zoom, z = track.getSettings().zoom;
+      if (zc && z != null) { const um = Math.min(Math.max(1, zc.min), zc.max); if (Math.abs(z - um) > .05) await aplicarZoom(um); }
     } catch {}
   }
+  mostrarInfoCamera();
+  if (!escolhendo) avisarQualidade();
   montarZoom();
+}
+function avisarQualidade() {
+  if (avisoQuadros || !track) return;
+  const q = QUAL[jogo.qualidade], cam = descreverCamera(), menor = Math.min(cam.w, cam.h);
+  if (menor && menor < q.h * 0.9) { avisoQuadros = true; toast(`Este celular abriu a câmera só em ${menor}p`); }
+  else if (jogo.qualidade === 'alta' && cam.fps && cam.fps < 50) { avisoQuadros = true; toast(`Câmera em ${menor}p a ${cam.fps} quadros: nitidez cheia, sem câmera lenta`); }
+}
+// lentes traseiras em ordem; no Samsung a "camera2 0" é a principal, as outras são grande-angular e zoom
+async function listarLentes() {
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.label);
+    const num = d => { const m = d.label.match(/camera2?\s*(\d+)/i); return m ? +m[1] : 99; };
+    return devs.filter(d => !/front|frontal|user/i.test(d.label) && /back|tras|rear|environment/i.test(d.label))
+      .sort((a, b) => num(a) - num(b));
+  } catch { return []; }
+}
+function idAtual() { return track && track.getSettings ? track.getSettings().deviceId : undefined; }
+// abre a câmera, descobre as lentes e fica na lente principal (ou na que a pessoa escolheu antes)
+async function abrirCameraInicial() {
+  escolhendo = true;
+  try {
+    await abrirCamera();
+    if (!stream) return;
+    lentes = await listarLentes();
+    if (lentes.length < 2) { lentes = []; lenteIdx = 0; principalIdx = -1; return; }
+    principalIdx = await acharPrincipal();
+    const salva = estado.prefs.lente ? lentes.findIndex(d => d.label === estado.prefs.lente) : -1;
+    lenteIdx = salva >= 0 ? salva : principalIdx;
+    if (idAtual() !== lentes[lenteIdx].deviceId) await abrirCamera(lentes[lenteIdx].deviceId);
+    if (!stream) { lenteIdx = 0; await abrirCamera(lentes[0].deviceId); }
+  } finally {
+    escolhendo = false;
+    if (stream) { mostrarInfoCamera(); avisarQualidade(); montarZoom(); }
+  }
+}
+// a principal é a primeira traseira com foco automático (a grande-angular costuma ter foco fixo)
+async function acharPrincipal() {
+  const temFoco = () => { const c = track && track.getCapabilities ? track.getCapabilities() : {}; return !c.focusMode || c.focusMode.includes('continuous'); };
+  for (let i = 0; i < lentes.length && i < 4; i++) {
+    if (idAtual() !== lentes[i].deviceId) await abrirCamera(lentes[i].deviceId);
+    if (stream && temFoco()) return i;
+  }
+  return 0;
 }
 async function pedirCamera(tentativas) {
   let erro;
@@ -313,6 +352,7 @@ async function ajustarImagem() {
 function nomeLente(label) {
   if (!label) return 'câmera';
   if (/front|frontal|user/i.test(label)) return 'câmera da frente';
+  if (lentes.length > 1 && principalIdx >= 0 && lentes[principalIdx] && lentes[principalIdx].label === label) return 'lente principal';
   const n = label.match(/camera2?\s*(\d+)/i);
   return 'câmera traseira' + (n ? ' ' + n[1] : '');
 }
@@ -340,15 +380,17 @@ function montarZoom() {
       html += `<button data-z="${z}" aria-pressed="${Math.abs(atual - z) < .05}">${String(z).replace('.', ',')}×</button>`;
     });
   }
-  if (lentes.length > 1 && recState === 'parado') html += `<button data-lente="1">Trocar lente</button>`;
+  if (lentes.length > 1 && recState === 'parado') html += `<button data-lente="1">Trocar câmera</button>`;
   box.innerHTML = html;
 }
 $('zoom').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.lente) {
     lenteIdx = (lenteIdx + 1) % lentes.length;
+    zoomEscolhido = null; avisoQuadros = false;
     await abrirCamera(lentes[lenteIdx].deviceId);
-    toast(`Lente ${lenteIdx + 1} de ${lentes.length}`);
+    estado.prefs.lente = lentes[lenteIdx].label; salvar();
+    toast(`${descreverCamera().lente[0].toUpperCase() + descreverCamera().lente.slice(1)} (${lenteIdx + 1} de ${lentes.length})`);
     return;
   }
   try {

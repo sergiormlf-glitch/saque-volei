@@ -150,7 +150,6 @@ input[type=radio],input[type=checkbox]{width:22px;height:22px;accent-color:var(-
 
 /* celular deitado e estreito: menos coisas na barra para nada ficar cortado */
 @media (orientation:landscape) and (max-width:860px){
-  #info{display:none}
   .placar .nome{max-width:15vw;font-size:14px}
   .placar .pts{font-size:32px;min-width:42px}
   .bt-ico{padding:6px 8px}
@@ -171,3 +170,7 @@ input[type=radio],input[type=checkbox]{width:22px;height:22px;accent-color:var(-
 .palma[hidden]{display:none}
 .palma b{font:800 30px/1 var(--cond);color:var(--bola)}
 .palma div{display:flex;gap:10px}
+
+/* linha com a resolução, quadros e lente de verdade, sempre visível */
+#info{position:fixed;left:max(8px,env(safe-area-inset-left));bottom:max(4px,env(safe-area-inset-bottom));z-index:3;margin:0;font:500 11px/1.2 var(--txt);color:#fff;background:#0009;border-radius:6px;padding:3px 7px;pointer-events:none;white-space:nowrap}
+#info:empty{display:none}

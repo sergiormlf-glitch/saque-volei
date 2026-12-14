@@ -245,15 +245,15 @@ async function abrirCamera(deviceId) {
     avisar('Este navegador não deixa usar a câmera. Abra o app no Chrome.'); return;
   }
   const q = QUAL[jogo.qualidade];
-  const video = { width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: q.fps } };
-  if (deviceId) video.deviceId = { exact: deviceId }; else video.facingMode = { ideal: 'environment' };
+  const qual = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } };
+  // primeiro exige a resolução cheia (nitidez vale mais que quadros); se o celular não der, aceita o que tiver
+  const tentativas = [
+    { ...qual, width: { min: q.w, ideal: q.w }, height: { min: q.h, ideal: q.h }, frameRate: { ideal: q.fps } },
+    { ...qual, width: { min: q.h, ideal: q.w }, height: { min: q.h, ideal: q.h }, frameRate: { ideal: q.fps } },
+    { ...qual, width: { ideal: q.w }, height: { ideal: q.h }, aspectRatio: { ideal: 16 / 9 }, frameRate: { ideal: q.fps } }
+  ];
   try {
-    try { stream = await navigator.mediaDevices.getUserMedia({ video, audio: !!jogo.som }); }
-    catch (e) {
-      if (!jogo.som || e.name === 'NotAllowedError') throw e;
-      stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
-      toast('Microfone indisponível: gravando sem som');
-    }
+    stream = await pedirCamera(tentativas);
   } catch (e) {
     avisar(e.name === 'NotAllowedError'
       ? 'O app não tem permissão para usar a câmera. Toque no cadeado ao lado do endereço, permita Câmera e Microfone e abra de novo.'
@@ -265,11 +265,14 @@ async function abrirCamera(deviceId) {
   track = stream.getVideoTracks()[0];
   $('preview').srcObject = stream;
   track.addEventListener('ended', interrompido);
+  await ajustarImagem();
   if (zoomEscolhido != null) await aplicarZoom(zoomEscolhido).catch(() => {});
   const s = track.getSettings ? track.getSettings() : {};
-  $('info').textContent = `${s.height || '?'}p · ${Math.round(s.frameRate || 0) || '?'} quadros`;
-  if (jogo.qualidade === 'alta' && s.frameRate && s.frameRate < 50 && !avisoQuadros) {
-    avisoQuadros = true; toast(`Este celular só abriu a câmera a ${Math.round(s.frameRate)} quadros`);
+  const cam = mostrarInfoCamera();
+  if (!avisoQuadros) {
+    const menor = Math.min(cam.w, cam.h);
+    if (menor && menor < q.h * 0.9) { avisoQuadros = true; toast(`Este celular abriu a câmera só em ${menor}p`); }
+    else if (jogo.qualidade === 'alta' && cam.fps && cam.fps < 50) { avisoQuadros = true; toast(`Câmera em ${menor}p a ${cam.fps} quadros: nitidez cheia, sem câmera lenta`); }
   }
   if (!lentes.length) {
     try {
@@ -280,6 +283,47 @@ async function abrirCamera(deviceId) {
     } catch {}
   }
   montarZoom();
+}
+async function pedirCamera(tentativas) {
+  let erro;
+  for (const video of tentativas) {
+    try { return await navigator.mediaDevices.getUserMedia({ video, audio: !!jogo.som }); }
+    catch (e) {
+      erro = e;
+      if (e.name === 'NotAllowedError') throw e;
+      if (e.name === 'OverconstrainedError') continue;
+      if (jogo.som) {
+        try {
+          const s = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+          toast('Microfone indisponível: gravando sem som'); return s;
+        } catch (e2) { erro = e2; if (e2.name === 'NotAllowedError') throw e2; }
+      }
+    }
+  }
+  throw erro;
+}
+// foco, exposição e branco automáticos contínuos, sem mexer na resolução já escolhida
+async function ajustarImagem() {
+  try {
+    const c = track.getCapabilities ? track.getCapabilities() : {}, adv = {};
+    ['focusMode', 'exposureMode', 'whiteBalanceMode'].forEach(k => { if (c[k] && c[k].includes('continuous')) adv[k] = 'continuous'; });
+    if (Object.keys(adv).length) await track.applyConstraints({ ...track.getConstraints(), advanced: [adv] });
+  } catch {}
+}
+function nomeLente(label) {
+  if (!label) return 'câmera';
+  if (/front|frontal|user/i.test(label)) return 'câmera da frente';
+  const n = label.match(/camera2?\s*(\d+)/i);
+  return 'câmera traseira' + (n ? ' ' + n[1] : '');
+}
+function descreverCamera() {
+  const s = track && track.getSettings ? track.getSettings() : {};
+  return { w: s.width || 0, h: s.height || 0, fps: Math.round(s.frameRate || 0), lente: nomeLente(track && track.label), zoom: s.zoom };
+}
+function mostrarInfoCamera() {
+  const c = descreverCamera();
+  $('info').textContent = `${c.w && c.h ? c.w + '×' + c.h : '?'} · ${c.fps || '?'} quadros · ${c.lente}${c.zoom && Math.abs(c.zoom - 1) > .05 ? ' · zoom ' + String(+c.zoom.toFixed(1)).replace('.', ',') + '×' : ''}`;
+  return c;
 }
 function pararStream() {
   if (stream) stream.getTracks().forEach(t => { t.removeEventListener('ended', interrompido); t.stop(); });
@@ -315,8 +359,10 @@ $('zoom').onclick = async e => {
 };
 async function aplicarZoom(z) {
   if (!track) throw new Error('sem câmera');
-  try { await track.applyConstraints({ advanced: [{ zoom: z }] }); }
-  catch { await track.applyConstraints({ zoom: z }); }
+  const base = track.getConstraints ? track.getConstraints() : {};
+  try { await track.applyConstraints({ ...base, advanced: [{ zoom: z }] }); }
+  catch { await track.applyConstraints({ ...base, zoom: z }); }
+  mostrarInfoCamera();
 }
 function box_pressed(b) { b.parentNode.querySelectorAll('[data-z]').forEach(x => x.setAttribute('aria-pressed', x === b)); }
 
@@ -417,7 +463,8 @@ async function novaParte() {
     return null;
   }
   ctx.inicio = performance.now();
-  parte.trechos = [{ t: 0, hora: Date.now() }]; // hora real do começo, para juntar com o outro celular
+  parte.trechos = [{ t: 0, hora: Date.now() }];
+  { const c = descreverCamera(); parte.camera = { w: c.w, h: c.h, fps: c.fps, lente: c.lente }; } // hora real do começo, para juntar com o outro celular
   jogo.partes.push(parte); salvar();
   return ctx;
 }
@@ -736,10 +783,21 @@ async function carregarParte_(n) {
       pl.ondurationchange = null; pl.currentTime = 0;
     }
     if (!p.dur && isFinite(pl.duration)) { p.dur = pl.duration; salvar(); rotularPartes(); }
+    mostrarComoGravou(p, pl);
   } catch {
     pl.removeAttribute('src'); pl.load();
     toast('O vídeo desta parte não está mais no celular');
   }
+}
+function mostrarComoGravou(p, pl) {
+  const w = pl.videoWidth || (p.camera && p.camera.w), h = pl.videoHeight || (p.camera && p.camera.h);
+  const partes = [];
+  if (w && h) partes.push(`${w}×${h}`);
+  if (p.camera && p.camera.fps) partes.push(`${p.camera.fps} quadros`);
+  if (p.bytes && p.dur) partes.push(`${(p.bytes * 8 / p.dur / 1e6).toFixed(1).replace('.', ',')} Mbps`);
+  if (p.camera && p.camera.lente) partes.push(p.camera.lente);
+  $('rCam').textContent = partes.length ? 'Gravado em ' + partes.join(' · ') : '';
+  $('rCam').hidden = !partes.length;
 }
 $('rPartes').onclick = e => { const b = e.target.closest('button'); if (b) { seq = null; carregarParte(+b.dataset.p); } };
 

@@ -32,7 +32,15 @@
     <h2>Novo jogo</h2>
     <label>Nome do jogo<input id="fNome" maxlength="40"></label>
 
-    <div class="times">
+    <fieldset class="opcoes">
+      <legend>Celulares</legend>
+      <label><input type="radio" name="papel" value="unico" checked> Só este celular</label>
+      <label><input type="radio" name="papel" value="principal"> Dois celulares: <b>este marca o placar</b></label>
+      <label><input type="radio" name="papel" value="extra"> Dois celulares: <b>este é a câmera extra</b> <small>só grava, outro ângulo</small></label>
+      <p class="nota" id="notaPapel" hidden>Use o mesmo nome de jogo nos dois celulares. Comece a gravar nos dois e bata uma palma forte perto deles: isso acerta os dois vídeos na edição.</p>
+    </fieldset>
+
+    <div class="times so-placar">
       <fieldset>
         <legend>Time da esquerda</legend>
         <input id="fCasa" maxlength="20" aria-label="Nome do time da esquerda">
@@ -45,12 +53,12 @@
       </fieldset>
     </div>
 
-    <div class="linha2">
+    <div class="linha2 so-placar">
       <label>Atleta em destaque<input id="fAtleta" maxlength="16"></label>
       <label class="curto">Camisa<input id="fNum" maxlength="3" inputmode="numeric"></label>
     </div>
 
-    <fieldset class="opcoes">
+    <fieldset class="opcoes so-placar">
       <legend>Formato</legend>
       <label><input type="radio" name="formato" value="3" checked> Melhor de 3 sets</label>
       <label><input type="radio" name="formato" value="5"> Melhor de 5 sets</label>
@@ -76,7 +84,7 @@
     <p class="vazio" id="semJogos">Nenhum jogo ainda. Os vídeos ficam só neste celular.</p>
   </section>
 
-  <p class="rodape">Tudo fica guardado só neste aparelho. Nada é enviado para a internet.<br>Versão 1.1</p>
+  <p class="rodape">Tudo fica guardado só neste aparelho. Nada é enviado para a internet.<br>Versão 1.2</p>
 </section>
 
 <!-- GRAVAÇÃO -->
@@ -95,8 +103,10 @@
       <span class="sets" id="pSetsB">0</span>
       <span class="nome" id="pNomeB"></span>
     </div>
+    <span class="cam-extra" id="camExtra" hidden>Câmera extra</span>
     <button class="bt-ico" id="btDesfazer" aria-label="Desfazer">↶<small>Desfazer</small></button>
     <button class="bt-ico" id="btTrocar" aria-label="Trocar lados">⇄<small>Lados</small></button>
+    <button class="bt-ico" id="btSinc" aria-label="Palma para acertar os vídeos" hidden>👏<small>Palma</small></button>
   </div>
 
   <button class="zona" id="zonaA"><b>+1</b><span id="zNomeA"></span></button>
@@ -116,6 +126,11 @@
     <span id="fimSetTxt"></span>
     <button id="btFecharSet">Fechar set</button>
     <button class="txt" id="btContinuarSet">Continuar</button>
+  </div>
+  <div class="palma" id="palma" hidden>
+    <b>Bata uma palma forte</b>
+    <span>Com os dois celulares já gravando, bata uma palma perto deles. Depois toque em Pronto.</span>
+    <div><button class="principal" id="btPalma">Pronto, bati</button><button class="txt" id="btPalmaPular">Pular</button></div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <div class="girar" id="girar">Vire o celular deitado para gravar a quadra inteira.</div>

@@ -160,3 +160,14 @@ input[type=radio],input[type=checkbox]{width:22px;height:22px;accent-color:var(-
   .acoes button{min-height:60px;font-size:24px}
   .zona b{font-size:46px}
 }
+
+/* dois celulares */
+.form-extra .so-placar{display:none}
+.extra #placar,.extra .zona,.extra #btDesfazer,.extra #btTrocar,.extra #btAtleta,.extra #fimSet{display:none!important}
+.extra .barra{justify-content:space-between}
+.extra .centro{width:min(70vw,620px)}
+.cam-extra{font:700 15px var(--txt);background:#0009;border-radius:8px;padding:6px 10px;color:var(--bola)}
+.palma{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:var(--noite);border:2px solid var(--bola);border-radius:18px;padding:16px 18px;display:flex;flex-direction:column;gap:10px;align-items:center;text-align:center;max-width:min(80vw,460px);z-index:4}
+.palma[hidden]{display:none}
+.palma b{font:800 30px/1 var(--cond);color:var(--bola)}
+.palma div{display:flex;gap:10px}

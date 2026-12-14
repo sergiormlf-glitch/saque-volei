@@ -127,6 +127,8 @@ function iniciarHome() {
   if (p.qual) { const r = document.querySelector(`input[name=qual][value=${p.qual}]`); if (r) r.checked = true; }
   if (p.formato != null) { const r = document.querySelector(`input[name=formato][value="${p.formato}"]`); if (r) r.checked = true; }
   if (p.som === false) $('fSom').checked = false;
+  if (p.papel) { const r = document.querySelector(`input[name=papel][value=${p.papel}]`); if (r) r.checked = true; }
+  ajustarPapel();
   $('dica').hidden = !!p.dicaVista;
   montarCores(); listarJogos(); mostrarEspaco();
 }
@@ -144,6 +146,13 @@ async function mostrarEspaco() {
   } catch {}
 }
 document.querySelectorAll('input[name=qual]').forEach(r => r.onchange = mostrarEspaco);
+const papelEscolhido = () => (document.querySelector('input[name=papel]:checked') || {}).value || 'unico';
+function ajustarPapel() {
+  const pp = papelEscolhido();
+  $('novo').classList.toggle('form-extra', pp === 'extra');
+  $('notaPapel').hidden = pp === 'unico';
+}
+document.querySelectorAll('input[name=papel]').forEach(r => r.onchange = ajustarPapel);
 
 function resumoPlacar(j) {
   if (j.formato == 0) return `Treino · ${j.pts[0]} × ${j.pts[1]}`;
@@ -156,7 +165,7 @@ function listarJogos() {
   $('jogos').innerHTML = js.map(j => {
     const lances = j.eventos.filter(e => e.tipo === 'lance').length;
     const bytes = j.partes.reduce((a, p) => a + (p.bytes || 0), 0);
-    return `<li><div class="j-info"><b>${esc(j.nome)}</b><small>${dataCurta(j.criado)} · ${esc(j.times[0].nome)} × ${esc(j.times[1].nome)} · ${lances} lance${lances === 1 ? '' : 's'}${bytes ? ' · ' + mb(bytes) : ''}</small></div><button data-id="${esc(j.id)}">Ver</button></li>`;
+    return `<li><div class="j-info"><b>${esc(j.nome)}</b><small>${dataCurta(j.criado)} · ${j.papel === 'extra' ? 'Câmera extra' : esc(j.times[0].nome) + ' × ' + esc(j.times[1].nome)} · ${lances} lance${lances === 1 ? '' : 's'}${bytes ? ' · ' + mb(bytes) : ''}</small></div><button data-id="${esc(j.id)}">Ver</button></li>`;
   }).join('');
 }
 $('jogos').onclick = e => {
@@ -173,14 +182,15 @@ $('novo').onsubmit = async e => {
     corCasa: escolha.casa, corVis: escolha.vis,
     qual: document.querySelector('input[name=qual]:checked').value,
     formato: +document.querySelector('input[name=formato]:checked').value,
-    som: $('fSom').checked
+    som: $('fSom').checked, papel: papelEscolhido()
   });
+  const extra = p.papel === 'extra';
   jogo = {
     id: 'j' + Date.now().toString(36),
     nome: v('fNome') || 'Jogo', criado: new Date().toISOString(),
     times: [{ nome: p.casa, cor: p.corCasa }, { nome: p.vis, cor: p.corVis }],
-    atleta: p.atleta ? (p.atleta + (p.num ? ' ' + p.num : '')) : '',
-    formato: p.formato, qualidade: p.qual, som: p.som,
+    atleta: !extra && p.atleta ? (p.atleta + (p.num ? ' ' + p.num : '')) : '',
+    formato: extra ? 0 : p.formato, qualidade: p.qual, som: p.som, papel: p.papel,
     pts: [0, 0], sets: [0, 0], setAtual: 1, parciais: [], partes: [], eventos: []
   };
   estado.jogos.push(jogo);
@@ -215,6 +225,11 @@ async function entrarGravacao() {
   history.pushState({ t: 'grav' }, '');
   $('btAtleta').textContent = jogo.atleta || 'Destaque';
   $('btAtleta').hidden = !jogo.atleta;
+  const pp = jogo.papel || 'unico';
+  gEl.classList.toggle('extra', pp === 'extra');
+  $('camExtra').hidden = pp !== 'extra';
+  $('btSinc').hidden = pp === 'unico';
+  $('palma').hidden = true;
   manterTela();
   await abrirCamera();
   vigiarBateria();
@@ -399,6 +414,7 @@ async function novaParte() {
     return null;
   }
   ctx.inicio = performance.now();
+  parte.trechos = [{ t: 0, hora: Date.now() }]; // hora real do começo, para juntar com o outro celular
   jogo.partes.push(parte); salvar();
   return ctx;
 }
@@ -434,6 +450,7 @@ async function comecarGravacao() {
   const ctx = await novaParte(); if (!ctx) return;
   cur = ctx; avisoBateria = false;
   setRec('gravando'); avisar('');
+  if ((jogo.papel || 'unico') !== 'unico' && !jogo.eventos.some(e => e.tipo === 'palma')) pedirPalma();
   if (jogo.partes.length > 1) toast(`Gravando a parte ${jogo.partes.length}`);
   vigiarBateria();
 }
@@ -525,6 +542,7 @@ $('btRec').onclick = async () => {
   } else {
     try { cur.rec.resume(); } catch {}
     cur.inicio = performance.now(); setRec('gravando'); avisar('');
+    (cur.parte.trechos = cur.parte.trechos || []).push({ t: +cur.acumulado.toFixed(2), hora: Date.now() }); salvar();
   }
 };
 
@@ -549,6 +567,25 @@ async function sair(semPerguntar) {
 }
 $('btSair').onclick = sair;
 
+
+/* ---------- dois celulares: palma para acertar os vídeos ---------- */
+let palmaT;
+function pedirPalma() {
+  $('palma').hidden = false;
+  clearTimeout(palmaT); palmaT = setTimeout(() => { $('palma').hidden = true; }, 60000);
+}
+$('btPalma').onclick = () => {
+  $('palma').hidden = true; clearTimeout(palmaT);
+  if (recState === 'parado') { toast('Comece a gravar antes da palma'); return; }
+  const ev = registrar('palma');
+  hist.push({ ev });
+  vibrar(40); toast(`Palma marcada em ${fmt(ev.t)}`);
+};
+$('btPalmaPular').onclick = () => { $('palma').hidden = true; clearTimeout(palmaT); };
+$('btSinc').onclick = () => {
+  if (recState === 'parado') { toast('Comece a gravar antes da palma'); return; }
+  pedirPalma();
+};
 
 /* ---------- placar e lances ---------- */
 function registrar(tipo, extra = {}) {
@@ -593,7 +630,7 @@ $('btDesfazer').onclick = () => {
   const i = jogo.eventos.indexOf(h.ev); if (i >= 0) jogo.eventos.splice(i, 1);
   if (h.snap) { Object.assign(jogo, { pts: h.snap.pts, sets: h.snap.sets, setAtual: h.snap.setAtual, parciais: h.snap.parciais }); lados = h.snap.lados; }
   salvar(); renderPlacar(); verificarSet();
-  toast(h.ev.tipo === 'lance' ? 'Lance desmarcado' : h.ev.tipo === 'set' ? 'Set reaberto' : 'Ponto desfeito');
+  toast(h.ev.tipo === 'lance' ? 'Lance desmarcado' : h.ev.tipo === 'set' ? 'Set reaberto' : h.ev.tipo === 'palma' ? 'Palma desmarcada' : 'Ponto desfeito');
 };
 
 function verificarSet() {
@@ -651,13 +688,16 @@ function rotulo(j, e) {
   if (e.tipo === 'ponto') return `Ponto ${nomeTime(j, e.time)}`;
   if (e.tipo === 'set') return `Fim do ${e.set}º set, ${e.placar}`;
   if (e.tipo === 'pausa') return 'Pausa';
+  if (e.tipo === 'palma') return 'Palma (acerto dos dois celulares)';
   return e.tipo;
 }
 async function abrirRevisao(j) {
   rJogo = j; rParte = 1; seq = null;
   mostrar('rev');
   $('rNome').textContent = j.nome;
-  $('rPlacar').textContent = `${j.times[0].nome} × ${j.times[1].nome} · ${resumoPlacar(j)}`;
+  $('rPlacar').textContent = j.papel === 'extra'
+    ? `Câmera extra · ${dataCurta(j.criado)}`
+    : `${j.times[0].nome} × ${j.times[1].nome} · ${resumoPlacar(j)}`;
   $('fAtletaBt').hidden = !j.atleta;
   $('fAtletaBt').textContent = j.atleta ? `De ${j.atleta.split(' ')[0]}` : 'Do atleta';
   rotularPartes();
@@ -765,10 +805,15 @@ $('player').addEventListener('seeking', () => {
   if (t < e.t - PRE - 1 || t > e.t + POS + 1) seq = null; // a pessoa mexeu no vídeo
 });
 
+const sufixoCamera = j => j.papel === 'extra' ? '-camera2' : j.papel === 'principal' ? '-camera1' : '';
+function horaReal(ms) {
+  const d = new Date(ms); if (isNaN(d)) return '';
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())},${String(d.getMilliseconds()).padStart(3, '0')}`;
+}
 function nomeArquivo(n) {
   const p = rJogo.partes[n - 1];
   const ext = p.arquivo.split('.').pop();
-  return `${slug(rJogo.nome)}${rJogo.partes.length > 1 ? '-parte' + n : ''}.${ext}`;
+  return `${slug(rJogo.nome)}${sufixoCamera(rJogo)}${rJogo.partes.length > 1 ? '-parte' + n : ''}.${ext}`;
 }
 $('btSalvar').onclick = async () => {
   const n = rJogo.partes.length;
@@ -796,16 +841,23 @@ $('btCompart').onclick = async () => {
 };
 $('btCsv').onclick = () => {
   const j = rJogo;
-  const linhas = [['parte', 'tempo', 'segundos', 'inicio_corte', 'fim_corte', 'tipo', 'descricao', 'destaque', 'placar', 'set', 'arquivo']];
+  const camera = j.papel === 'extra' ? 'extra' : j.papel === 'principal' ? 'principal' : 'unica';
+  const linhas = [['parte', 'tempo', 'segundos', 'inicio_corte', 'fim_corte', 'tipo', 'descricao', 'destaque', 'placar', 'set', 'arquivo', 'hora_real', 'camera']];
+  const extra = j.papel === 'extra';
+  const itens = [];
+  // começo de cada trecho de vídeo com a hora real: é o que junta os dois celulares na edição
+  j.partes.forEach((p, i) => (p.trechos || []).forEach((tr, k) => itens.push({ ordem: tr.hora, linha: [i + 1, fmt(tr.t), tr.t.toFixed(2).replace('.', ','), '', '',
+    'inicio_video', k ? 'Vídeo volta a gravar' : 'Começo do vídeo', '', '', '', nomeArquivo(i + 1), horaReal(tr.hora), camera] })));
   j.eventos.filter(e => e.tipo !== 'pausa').forEach(e => {
     const p = j.partes[e.parte - 1];
-    linhas.push([e.parte || '', e.semVideo ? '' : fmt(e.t), e.semVideo ? '' : e.t.toFixed(2).replace('.', ','),
+    itens.push({ ordem: Date.parse(e.quando) || 0, linha: [e.parte || '', e.semVideo ? '' : fmt(e.t), e.semVideo ? '' : e.t.toFixed(2).replace('.', ','),
       e.tipo === 'lance' && !e.semVideo ? Math.max(0, e.t - PRE).toFixed(1).replace('.', ',') : '',
       e.tipo === 'lance' && !e.semVideo ? (e.t + POS).toFixed(1).replace('.', ',') : '',
-      e.tipo, rotulo(j, e), e.atleta ? 'sim' : '', e.placar, e.set, p ? nomeArquivo(e.parte) : '']);
+      e.tipo, rotulo(j, e), e.atleta ? 'sim' : '', extra ? '' : e.placar, extra ? '' : e.set, p ? nomeArquivo(e.parte) : '', horaReal(Date.parse(e.quando)), camera] });
   });
+  itens.sort((a, b) => a.ordem - b.ordem).forEach(x => linhas.push(x.linha));
   const csv = '﻿' + linhas.map(l => l.map(c => /[;"\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : c).join(';')).join('\r\n');
-  baixar(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${slug(j.nome)}-lances.csv`);
+  baixar(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${slug(j.nome)}${sufixoCamera(j)}-lances.csv`);
   avisoLeve('A lista vai para a pasta Downloads');
 };
 $('btApagar').onclick = async () => {

@@ -88,21 +88,39 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
             .build()
         val caps = Recorder.getVideoCapabilities(info)
         val tem1080 = caps.getSupportedQualities(DynamicRange.SDR).contains(Quality.FHD)
-        val gravador = Recorder.Builder()
+        fun gravador() = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
             .setTargetVideoEncodingBitRate(if (tem1080) 12_000_000 else 8_000_000)
             .build()
-        val estavel = runCatching { caps.isStabilizationSupported }.getOrDefault(false)
-        val construtor = VideoCapture.Builder(gravador).setTargetFrameRate(Range(30, 30))
-        if (estavel) construtor.setVideoStabilizationEnabled(true)
-        val vc = construtor.build()
-        val prev = Preview.Builder().build()
-        prev.setSurfaceProvider(previa.surfaceProvider)
-        val cam = p.bindToLifecycle(act, seletor, prev, vc)
-        cam.cameraControl.setZoomRatio(1f)
-        camera = cam
-        captura = vc
-        return (if (tem1080) "1080p" else "720p") + " · 30 FPS" + if (estavel) " · estável" else ""
+        val podeEstavel = runCatching { caps.isStabilizationSupported }.getOrDefault(false)
+        // tenta o melhor primeiro; se o celular recusar a combinação, tenta uma mais simples
+        var estavel = false
+        var fixo30 = false
+        var ultimoErro: Exception? = null
+        for ((est, fps) in listOf(podeEstavel to true, false to true, false to false)) {
+            if (est && !podeEstavel) continue
+            try {
+                p.unbindAll()
+                val construtor = VideoCapture.Builder(gravador())
+                if (fps) construtor.setTargetFrameRate(Range(30, 30))
+                if (est) construtor.setVideoStabilizationEnabled(true)
+                val vc = construtor.build()
+                val prev = Preview.Builder().build()
+                prev.setSurfaceProvider(previa.surfaceProvider)
+                val cam = p.bindToLifecycle(act, seletor, prev, vc)
+                cam.cameraControl.setZoomRatio(1f)
+                camera = cam
+                captura = vc
+                estavel = est
+                fixo30 = fps
+                ultimoErro = null
+                break
+            } catch (e: Exception) {
+                ultimoErro = e
+            }
+        }
+        ultimoErro?.let { throw it }
+        return (if (tem1080) "1080p" else "720p") + (if (fixo30) " · 30 FPS" else "") + if (estavel) " · estável" else ""
     }
 
     fun opcoesArquivo(nome: String): MediaStoreOutputOptions {

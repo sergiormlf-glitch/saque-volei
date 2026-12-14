@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="noite">#0B1D33</color>
+    <color name="laranja">#F27F1B</color>
+    <color name="quadra">#12304F</color>
+    <style name="Tema" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">@color/laranja</item>
+        <item name="colorPrimaryDark">@color/noite</item>
+        <item name="colorAccent">@color/laranja</item>
+        <item name="android:windowBackground">@color/noite</item>
+        <item name="android:statusBarColor">@color/noite</item>
+        <item name="android:navigationBarColor">@color/noite</item>
+    </style>
+</resources>

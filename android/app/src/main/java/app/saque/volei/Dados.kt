@@ -1,0 +1,191 @@
+package app.saque.volei
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+const val PRE = 8_000L   // segundos antes de cada lance no corte
+const val POS = 3_000L   // segundos depois
+
+class Evento(
+    val id: Long,
+    val tipo: String,
+    val parte: Int,
+    val tVideo: Long,
+    val hora: Long,
+    val placar: String,
+    val set: Int,
+    val desc: String
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("id", id).put("tipo", tipo).put("parte", parte).put("tVideo", tVideo)
+        .put("hora", hora).put("placar", placar).put("set", set).put("desc", desc)
+
+    companion object {
+        fun de(o: JSONObject) = Evento(
+            o.optLong("id"), o.optString("tipo"), o.optInt("parte"), o.optLong("tVideo"),
+            o.optLong("hora"), o.optString("placar"), o.optInt("set", 1), o.optString("desc")
+        )
+    }
+}
+
+class Parte(var nome: String, var uri: String = "", var inicio: Long = 0L, var dur: Long = 0L, var erro: String = "") {
+    fun json(): JSONObject = JSONObject().put("nome", nome).put("uri", uri).put("inicio", inicio).put("dur", dur).put("erro", erro)
+
+    companion object {
+        fun de(o: JSONObject) = Parte(o.optString("nome"), o.optString("uri"), o.optLong("inicio"), o.optLong("dur"), o.optString("erro"))
+    }
+}
+
+class Jogo(
+    val id: String,
+    val codigo: String,
+    var nome: String,
+    val esporte: Int,          // 0 = vôlei 6x6, 1 = vôlei 2x2
+    val modo: String,          // Amistoso, Campeonato, Treino
+    val papel: String,         // unico, principal, extra
+    val times: Array<String>,
+    val cores: IntArray,
+    val som: Boolean,
+    val criado: Long
+) {
+    var pts = IntArray(2)
+    var sets = IntArray(2)
+    var setAtual = 1
+    var lados = false
+    var encerrado = false
+    val parciais = mutableListOf<String>()
+    val eventos = mutableListOf<Evento>()
+    val partes = mutableListOf<Parte>()
+
+    val extra get() = papel == "extra"
+    val doisCelulares get() = papel != "unico"
+    val nomeEsporte get() = if (esporte == 0) "Vôlei 6x6" else "Vôlei 2x2"
+
+    fun alvo(): Int = if (esporte == 0) (if (setAtual >= 5) 15 else 25) else (if (setAtual >= 3) 15 else 21)
+    fun setsParaVencer(): Int = if (esporte == 0) 3 else 2
+    fun placar(): String = "${pts[0]}x${pts[1]}"
+
+    fun estadoPlacar(): JSONObject = JSONObject()
+        .put("pts", JSONArray(pts.toList())).put("sets", JSONArray(sets.toList()))
+        .put("setAtual", setAtual).put("lados", lados).put("parciais", JSONArray(parciais))
+
+    fun voltarPlacar(o: JSONObject) {
+        pts = intArr(o.getJSONArray("pts"))
+        sets = intArr(o.getJSONArray("sets"))
+        setAtual = o.getInt("setAtual")
+        lados = o.getBoolean("lados")
+        parciais.clear()
+        val p = o.getJSONArray("parciais")
+        for (i in 0 until p.length()) parciais.add(p.getString(i))
+    }
+
+    fun sufixoCamera(): String = when (papel) {
+        "principal" -> "_cam1"
+        "extra" -> "_cam2"
+        else -> ""
+    }
+
+    fun nomeArquivo(n: Int): String {
+        val base = nome.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "jogo" }
+        return "Saque_${base}_${codigo}${sufixoCamera()}_parte$n"
+    }
+
+    fun json(): JSONObject {
+        val o = JSONObject()
+            .put("id", id).put("codigo", codigo).put("nome", nome).put("esporte", esporte)
+            .put("modo", modo).put("papel", papel).put("times", JSONArray(times.toList()))
+            .put("cores", JSONArray(cores.toList())).put("som", som).put("criado", criado)
+            .put("encerrado", encerrado)
+        o.put("placar", estadoPlacar())
+        o.put("eventos", JSONArray().apply { eventos.forEach { put(it.json()) } })
+        o.put("partes", JSONArray().apply { partes.forEach { put(it.json()) } })
+        return o
+    }
+
+    companion object {
+        private fun intArr(a: JSONArray) = IntArray(a.length()) { a.getInt(it) }
+
+        fun de(o: JSONObject): Jogo {
+            val t = o.getJSONArray("times")
+            val j = Jogo(
+                o.getString("id"), o.optString("codigo"), o.optString("nome"), o.optInt("esporte"),
+                o.optString("modo", "Amistoso"), o.optString("papel", "unico"),
+                arrayOf(t.getString(0), t.getString(1)), intArr(o.getJSONArray("cores")),
+                o.optBoolean("som", true), o.optLong("criado")
+            )
+            j.encerrado = o.optBoolean("encerrado")
+            o.optJSONObject("placar")?.let { j.voltarPlacar(it) }
+            o.optJSONArray("eventos")?.let { a -> for (i in 0 until a.length()) j.eventos.add(Evento.de(a.getJSONObject(i))) }
+            o.optJSONArray("partes")?.let { a -> for (i in 0 until a.length()) j.partes.add(Parte.de(a.getJSONObject(i))) }
+            return j
+        }
+
+        fun novoCodigo(): String {
+            val letras = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            return (1..3).map { letras.random() }.joinToString("")
+        }
+    }
+}
+
+object Repo {
+    private fun pasta(c: Context) = File(c.filesDir, "jogos").apply { mkdirs() }
+
+    fun salvar(c: Context, j: Jogo) {
+        val tmp = File(pasta(c), j.id + ".tmp")
+        tmp.writeText(j.json().toString())
+        tmp.renameTo(File(pasta(c), j.id + ".json"))
+    }
+
+    fun carregar(c: Context, id: String): Jogo? =
+        runCatching { Jogo.de(JSONObject(File(pasta(c), "$id.json").readText())) }.getOrNull()
+
+    fun todos(c: Context): List<Jogo> =
+        (pasta(c).listFiles { f -> f.name.endsWith(".json") } ?: emptyArray())
+            .mapNotNull { f -> runCatching { Jogo.de(JSONObject(f.readText())) }.getOrNull() }
+            .sortedByDescending { it.criado }
+
+    fun apagar(c: Context, id: String) {
+        File(pasta(c), "$id.json").delete()
+    }
+}
+
+private val fmtHora = SimpleDateFormat("yyyy-MM-dd HH:mm:ss,SSS", Locale.ROOT)
+fun horaReal(ms: Long): String = if (ms <= 0) "" else fmtHora.format(Date(ms))
+
+fun rotulo(e: Evento): String = when (e.tipo) {
+    "lance" -> "Lance"
+    "ponto" -> e.desc
+    "fim_set" -> e.desc
+    "pausa" -> "Pausa"
+    "retoma" -> "Volta a gravar"
+    "palma" -> "Palma (acerto dos dois celulares)"
+    "inicio_video" -> "Começo do vídeo"
+    "corrige" -> e.desc
+    else -> e.desc
+}
+
+/* lista de lances para o editor de vídeo (abre no Excel e no Planilhas) */
+fun csv(j: Jogo): String {
+    val sb = StringBuilder()
+    sb.append("parte;tempo;segundos;inicio_corte;fim_corte;tipo;descricao;placar;set;arquivo;hora_real;camera\n")
+    val cam = when (j.papel) { "principal" -> "1"; "extra" -> "2"; else -> "" }
+    for (e in j.eventos.sortedBy { it.hora }) {
+        val arq = if (e.parte > 0) j.partes.getOrNull(e.parte - 1)?.nome ?: "" else ""
+        val ini = if (e.tipo == "lance") tempo((e.tVideo - PRE).coerceAtLeast(0)) else ""
+        val fim = if (e.tipo == "lance") tempo(e.tVideo + POS) else ""
+        val desc = rotulo(e).replace(";", ",")
+        sb.append(listOf(
+            if (e.parte > 0) e.parte.toString() else "",
+            if (e.parte > 0) tempo(e.tVideo) else "",
+            if (e.parte > 0) "%.1f".format(Locale.ROOT, e.tVideo / 1000.0) else "",
+            ini, fim, e.tipo, desc, if (j.extra) "" else e.placar, if (j.extra) "" else e.set.toString(),
+            arq, horaReal(e.hora), cam
+        ).joinToString(";")).append('\n')
+    }
+    return sb.toString()
+}

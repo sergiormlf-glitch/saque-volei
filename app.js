@@ -222,6 +222,7 @@ function soltarTela() { try { wakeLock && wakeLock.release(); } catch {} wakeLoc
 async function entrarGravacao() {
   hist = []; lados = false; ignorarFimSet = -1; cur = null; pendenteRetomar = false; zoomEscolhido = null; avisoQuadros = false;
   mostrar('grav'); setRec('parado'); renderPlacar();
+  clearTimeout(toastT); $('toast').classList.remove('on'); $('toast').textContent = '';
   history.pushState({ t: 'grav' }, '');
   $('btAtleta').textContent = jogo.atleta || 'Destaque';
   $('btAtleta').hidden = !jogo.atleta;
@@ -256,7 +257,9 @@ async function abrirCamera(deviceId) {
   } catch (e) {
     avisar(e.name === 'NotAllowedError'
       ? 'O app não tem permissão para usar a câmera. Toque no cadeado ao lado do endereço, permita Câmera e Microfone e abra de novo.'
-      : 'Não consegui abrir a câmera. Feche outros apps que usam a câmera e tente de novo.');
+      : e.name === 'NotFoundError' || e.name === 'OverconstrainedError'
+        ? 'Não achei uma câmera neste aparelho. Abra o app no Chrome do celular.'
+        : 'Não consegui abrir a câmera. Feche outros apps que usam a câmera e tente de novo.');
     return;
   }
   track = stream.getVideoTracks()[0];

@@ -113,11 +113,62 @@ class GravarActivity : AppCompatActivity() {
     private fun temMic() = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun ligarCamera() {
+        cam.qualidade = prefs.getString("qualidade", "1080p30") ?: "1080p30"
         cam.ligar(prefs.getString("lente", null), { etiqueta ->
             tvEtiqueta.text = etiqueta
+            conferirQualidade(etiqueta)
             cameraPronta = true
             if (retomar) { retomar = false; iniciarParte() }
         }, { erro -> mostrarAviso(erro) })
+    }
+
+    /* avisa quando o celular não aceitou a qualidade escolhida */
+    private fun conferirQualidade(etiqueta: String) {
+        when {
+            cam.qualidade == "4k30" && !cam.em4k ->
+                mostrarAviso("Esta lente não grava em 4K pelo app. Está em ${etiqueta.substringBefore(" ·")}.")
+            cam.qualidade == "1080p60" && !etiqueta.contains("60 FPS") ->
+                mostrarAviso("O celular não liberou 60 quadros para o app. Está gravando a 30.")
+        }
+    }
+
+    private fun nomeQualidade(q: String) = when (q) {
+        "1080p60" -> "1080p a 60 quadros"
+        "4k30" -> "4K a 30 quadros"
+        else -> "1080p a 30 quadros"
+    }
+
+    private fun trocarQualidade() {
+        if (gravacao != null) { aviso("Finalize a parte antes de trocar a qualidade"); return }
+        val ops = arrayOf("1080p30", "1080p60", "4k30")
+        val textos = arrayOf(
+            "1080p a 30 quadros · cerca de 5,5 GB por hora",
+            "1080p a 60 quadros · cerca de 9 GB por hora · câmera lenta melhor",
+            "4K a 30 quadros · cerca de 18 GB por hora · esquenta mais"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Qualidade do vídeo")
+            .setSingleChoiceItems(textos, ops.indexOf(cam.qualidade).coerceAtLeast(0)) { d, i ->
+                d.dismiss()
+                cam.qualidade = ops[i]
+                prefs.edit().putString("qualidade", ops[i]).apply()
+                tvAviso.visibility = View.GONE
+                val et = runCatching { cam.montar() }.getOrElse { "erro ao trocar" }
+                tvEtiqueta.text = et
+                conferirQualidade(et)
+                aviso("Qualidade: ${nomeQualidade(ops[i])}")
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /* celular quente: avisa antes que o Android pare a câmera */
+    private val calor = PowerManager.OnThermalStatusChangedListener { st ->
+        if (st >= PowerManager.THERMAL_STATUS_SEVERE) {
+            mostrarAviso("O celular está muito quente. Tire da capa e do sol" + if (cam.qualidade != "1080p30") "; se puder, troque para 1080p 30." else ".")
+        } else if (st == PowerManager.THERMAL_STATUS_MODERATE && cam.qualidade == "4k30") {
+            mostrarAviso("O celular está esquentando com o 4K. Deixe na sombra e sem capa.")
+        }
     }
 
     /* ---------- tela ---------- */
@@ -286,6 +337,7 @@ class GravarActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         relogio.post(tique)
+        runCatching { (getSystemService(POWER_SERVICE) as PowerManager).addThermalStatusListener(ContextCompat.getMainExecutor(this), calor) }
         if (retomar && cameraPronta && gravacao == null) {
             retomar = false
             relogio.postDelayed({ if (gravacao == null) iniciarParte() }, 700)
@@ -294,6 +346,7 @@ class GravarActivity : AppCompatActivity() {
 
     override fun onStop() {
         relogio.removeCallbacks(tique)
+        runCatching { (getSystemService(POWER_SERVICE) as PowerManager).removeThermalStatusListener(calor) }
         if (gravacao != null) {
             retomar = true
             gravacao?.stop()
@@ -424,7 +477,7 @@ class GravarActivity : AppCompatActivity() {
         a.ids += evento("lance", "Lance").id
         salvar()
         atualizar()
-        aviso(if (gravacao == null) "Lance marcado (a câmera não está gravando)" else "Lance marcado em ${tempo(tParte())}")
+        aviso(if (gravacao == null) "Lance marcado, mas a câmera não está gravando" else "Lance marcado: o vídeo vai pegar os 30 segundos antes")
     }
 
     private fun palma() {
@@ -493,6 +546,7 @@ class GravarActivity : AppCompatActivity() {
             itens += "Trocar os lados dos times" to { j.lados = !j.lados; salvar(); atualizar() }
             itens += "Fechar o set agora" to { escolherVencedor() }
         }
+        itens += "Qualidade do vídeo (agora: ${nomeQualidade(cam.qualidade)})" to { trocarQualidade() }
         itens += "Trocar a câmera (lente)" to { trocarLente() }
         if (j.doisCelulares) itens += "Como acertar os dois celulares" to { explicarPalma() }
         itens += "Liberar espaço (abrir armazenamento)" to {
@@ -516,7 +570,10 @@ class GravarActivity : AppCompatActivity() {
         if (gravacao != null) { aviso("Pause e finalize a parte antes de trocar a câmera"); return }
         if (cam.lentes.size < 2) { aviso("Este celular mostra só uma câmera traseira para apps"); return }
         cam.idx = (cam.idx + 1) % cam.lentes.size
-        tvEtiqueta.text = runCatching { cam.montar() }.getOrElse { "erro ao trocar" }
+        val et = runCatching { cam.montar() }.getOrElse { "erro ao trocar" }
+        tvEtiqueta.text = et
+        tvAviso.visibility = View.GONE
+        conferirQualidade(et)
         prefs.edit().putString("lente", cam.idAtual()).apply()
         aviso("Câmera traseira ${cam.idx + 1} de ${cam.lentes.size}" + if (cam.idx == 0) " (principal)" else "")
     }

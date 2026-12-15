@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
@@ -15,6 +16,8 @@ import androidx.appcompat.app.AppCompatActivity
 class JogoActivity : AppCompatActivity() {
     private lateinit var j: Jogo
     private var csvUri: Uri? = null
+    private var cortando = false
+    private var tvCortes: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,6 +25,26 @@ class JogoActivity : AppCompatActivity() {
         if (jogo == null) { aviso("Jogo não encontrado"); finish(); return }
         j = jogo
         montar()
+        gerarCortes()
+    }
+
+    /* cria os vídeos curtos dos lances (30 s antes + 3 s depois), um por um, em segundo plano */
+    private fun gerarCortes() {
+        val faltam = j.eventos.count { it.tipo == "lance" && it.corte.isEmpty() && it.parte > 0 && j.partes.getOrNull(it.parte - 1)?.uri?.isNotEmpty() == true }
+        if (faltam == 0 || cortando) return
+        cortando = true
+        Thread {
+            val feitos = Cortes.gerarFaltando(applicationContext, j) { f, t ->
+                runOnUiThread { tvCortes?.text = "Preparando os vídeos dos lances: ${f} de ${t}…" }
+            }
+            runOnUiThread {
+                cortando = false
+                if (!isFinishing) {
+                    montar()
+                    aviso(if (feitos == faltam) "Vídeos dos lances prontos em Movies/Saque/Lances" else "Fiz $feitos de $faltam vídeos de lances")
+                }
+            }
+        }.start()
     }
 
     private fun montar() {
@@ -48,7 +71,7 @@ class JogoActivity : AppCompatActivity() {
         acoes.addView(botao("Salvar planilha", Cor.LARANJA, Cor.NOITE, 16f) { salvarCsv(false) }, lp(0, dp(52), 1f).margem(this, dir = 6))
         acoes.addView(botao("Enviar planilha", Cor.QUADRA, tam = 16f) { salvarCsv(true) }, lp(0, dp(52), 1f).margem(this, esq = 6))
         col.addView(acoes, lp().margem(this, cima = 14))
-        col.addView(texto("A planilha tem a hora de cada lance em cada vídeo, com 8 segundos antes e 3 depois, para cortar na edição.", 13f, Cor.MUDO).apply { setPadding(0, dp(6), 0, 0) })
+        col.addView(texto("A planilha tem a hora de cada lance em cada vídeo, com 30 segundos antes e 3 depois.", 13f, Cor.MUDO).apply { setPadding(0, dp(6), 0, 0) })
 
         col.addView(texto("Vídeos (${j.partes.size})", 16f, Cor.MUDO, negrito = true).apply { setPadding(0, dp(20), 0, dp(6)) })
         if (j.partes.isEmpty()) col.addView(texto("Nenhum vídeo gravado neste jogo.", 15f, Cor.MUDO))
@@ -64,13 +87,21 @@ class JogoActivity : AppCompatActivity() {
         val lances = j.eventos.filter { it.tipo == "lance" }.sortedBy { it.hora }
         col.addView(texto("Lances (${lances.size})", 16f, Cor.MUDO, negrito = true).apply { setPadding(0, dp(20), 0, dp(6)) })
         if (lances.isEmpty()) col.addView(texto("Nenhum lance marcado.", 15f, Cor.MUDO))
+        else {
+            val tv = texto(if (cortando) "Preparando os vídeos dos lances…" else "Cada lance vira um vídeo curto com os 30 segundos antes do toque, na pasta Movies/Saque/Lances.", 13f, if (cortando) Cor.BOLA else Cor.MUDO)
+            tvCortes = tv
+            col.addView(tv, lp().margem(this, baixo = 8))
+        }
         lances.forEachIndexed { i, e ->
             val c = cartao()
             val onde = if (e.parte > 0) "Parte ${e.parte} · ${tempo(e.tVideo)}" else "fora da gravação"
             c.addView(texto("${i + 1}. $onde", 17f, Cor.REDE, negrito = true))
             if (!j.extra) c.addView(texto("${e.set}º set · placar ${e.placar}", 13f, Cor.MUDO))
             val p = j.partes.getOrNull(e.parte - 1)
-            if (p != null && p.uri.isNotEmpty()) c.setOnClickListener { abrirVideo(p, e) }
+            if (e.corte.isNotEmpty()) {
+                c.addView(texto("▶ Ver o vídeo do lance", 14f, Cor.LARANJA, negrito = true))
+                c.setOnClickListener { abrirUri(Uri.parse(e.corte)) }
+            } else if (p != null && p.uri.isNotEmpty()) c.setOnClickListener { abrirVideo(p, e) }
             col.addView(c, lp().margem(this, baixo = 8))
         }
 
@@ -86,8 +117,12 @@ class JogoActivity : AppCompatActivity() {
 
     private fun abrirVideo(p: Parte, e: Evento?) {
         if (e != null) aviso("O lance está em ${tempo((e.tVideo - PRE).coerceAtLeast(0))} a ${tempo(e.tVideo + POS)}")
+        abrirUri(Uri.parse(p.uri))
+    }
+
+    private fun abrirUri(u: Uri) {
         val i = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(Uri.parse(p.uri), "video/mp4")
+            .setDataAndType(u, "video/mp4")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { startActivity(i) }.onFailure { aviso("Não achei um app para abrir o vídeo. Ele está na galeria, em Movies/Saque.") }
     }

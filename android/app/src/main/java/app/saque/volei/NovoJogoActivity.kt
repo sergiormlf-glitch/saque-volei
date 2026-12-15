@@ -36,6 +36,7 @@ class NovoJogoActivity : AppCompatActivity() {
     private var corB = CORES_TIMES[1].second
     private var som = true
     private var dois = false
+    private var qualidade = "1080p30"
 
     private lateinit var conteudo: FrameLayout
     private lateinit var tvPasso: TextView
@@ -53,6 +54,7 @@ class NovoJogoActivity : AppCompatActivity() {
         som = prefs.getBoolean("som", true)
         esporte = prefs.getInt("esporte", 0)
         modo = prefs.getString("modo", "Amistoso") ?: "Amistoso"
+        qualidade = prefs.getString("qualidade", "1080p30") ?: "1080p30"
 
         val raiz = vertical().apply { setPadding(dp(18), dp(16), dp(18), dp(16)) }
         val topo = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
@@ -214,6 +216,14 @@ class NovoJogoActivity : AppCompatActivity() {
     private fun passoPreparar(): View {
         val c = vertical()
         c.addView(titulo("Prepare o celular"))
+        c.addView(secao("Qualidade do vídeo"))
+        val quals = listOf(
+            Triple("1080p · 30 quadros", "Recomendado. Cerca de 5,5 GB por hora", "1080p30"),
+            Triple("1080p · 60 quadros", "Câmera lenta melhor. Cerca de 9 GB por hora", "1080p60"),
+            Triple("4K · 30 quadros", "Mais detalhe, esquenta mais. Cerca de 18 GB por hora", "4k30")
+        )
+        for ((t, sub, q) in quals) c.addView(opcao(t, sub, qualidade == q) { qualidade = q }, lp().margem(this, baixo = 8))
+        c.addView(secao("Conferência"))
         val bat = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val nivel = bat?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val escala = bat?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
@@ -223,7 +233,8 @@ class NovoJogoActivity : AppCompatActivity() {
         c.addView(item(batOk, "Bateria", if (pct < 0) "Não consegui ler" else "$pct%" + if (plug) ", carregando" else if (!batOk) ". Um jogo inteiro gasta muito: ligue o carregador" else ""))
 
         val livre = runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(0L)
-        val horas = livre * 8.0 / 12.3e6 / 3600.0
+        val taxa = when (qualidade) { "4k30" -> 40.3e6; "1080p60" -> 20.3e6; else -> 12.3e6 }
+        val horas = livre * 8.0 / taxa / 3600.0
         c.addView(item(horas >= 2, "Armazenamento", "Livre: %.1f GB, cabem umas %.1f horas de vídeo".format(Locale("pt", "BR"), livre / 1e9, horas)))
 
         val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -254,6 +265,7 @@ class NovoJogoActivity : AppCompatActivity() {
         val extra = codigoExtra != null
         prefs.edit().apply {
             putBoolean("som", som)
+            putString("qualidade", qualidade)
             if (!extra) {
                 putString("timeA", timeA); putString("timeB", timeB)
                 putInt("corA", corA); putInt("corB", corB)

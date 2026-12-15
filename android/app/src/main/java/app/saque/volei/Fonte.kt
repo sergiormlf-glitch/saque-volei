@@ -78,6 +78,11 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
     }
 
     /* liga a lente escolhida e devolve o texto da etiqueta (ex.: 1080p · 30 FPS · estável) */
+    /* qualidade escolhida: "1080p30", "1080p60" ou "4k30" */
+    var qualidade = "1080p30"
+    var em4k = false
+        private set
+
     fun montar(): String {
         val p = provider ?: return ""
         val info = lentes[idx]
@@ -87,22 +92,32 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
             .addCameraFilter { lista -> lista.filter { idDe(it) == id } }
             .build()
         val caps = Recorder.getVideoCapabilities(info)
-        val tem1080 = caps.getSupportedQualities(DynamicRange.SDR).contains(Quality.FHD)
+        val qualidades = caps.getSupportedQualities(DynamicRange.SDR)
+        val tem1080 = qualidades.contains(Quality.FHD)
+        val usar4k = qualidade == "4k30" && qualidades.contains(Quality.UHD)
+        val quer60 = qualidade == "1080p60" && tem1080
+        em4k = usar4k
         fun gravador() = Recorder.Builder()
-            .setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
-            .setTargetVideoEncodingBitRate(if (tem1080) 12_000_000 else 8_000_000)
+            .setQualitySelector(
+                if (usar4k) QualitySelector.from(Quality.UHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
+                else QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD))
+            )
+            .setTargetVideoEncodingBitRate(if (usar4k) 40_000_000 else if (quer60) 20_000_000 else if (tem1080) 12_000_000 else 8_000_000)
             .build()
         val podeEstavel = runCatching { caps.isStabilizationSupported }.getOrDefault(false)
         // tenta o melhor primeiro; se o celular recusar a combinação, tenta uma mais simples
         var estavel = false
-        var fixo30 = false
+        var quadros = 0
         var ultimoErro: Exception? = null
-        for ((est, fps) in listOf(podeEstavel to true, false to true, false to false)) {
+        // (estabilização, quadros por segundo); 0 = o celular escolhe
+        val tentativas = (if (quer60) listOf(podeEstavel to 60, false to 60) else emptyList()) +
+            listOf(podeEstavel to 30, false to 30, false to 0)
+        for ((est, fps) in tentativas) {
             if (est && !podeEstavel) continue
             try {
                 p.unbindAll()
                 val construtor = VideoCapture.Builder(gravador())
-                if (fps) construtor.setTargetFrameRate(Range(30, 30))
+                if (fps > 0) construtor.setTargetFrameRate(Range(fps, fps))
                 if (est) construtor.setVideoStabilizationEnabled(true)
                 val vc = construtor.build()
                 val prev = Preview.Builder().build()
@@ -112,7 +127,7 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
                 camera = cam
                 captura = vc
                 estavel = est
-                fixo30 = fps
+                quadros = fps
                 ultimoErro = null
                 break
             } catch (e: Exception) {
@@ -120,7 +135,7 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
             }
         }
         ultimoErro?.let { throw it }
-        return (if (tem1080) "1080p" else "720p") + (if (fixo30) " · 30 FPS" else "") + if (estavel) " · estável" else ""
+        return (if (usar4k) "4K" else if (tem1080) "1080p" else "720p") + (if (quadros > 0) " · $quadros FPS" else "") + if (estavel) " · estável" else ""
     }
 
     fun opcoesArquivo(nome: String): MediaStoreOutputOptions {

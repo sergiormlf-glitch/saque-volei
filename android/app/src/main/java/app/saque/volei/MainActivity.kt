@@ -36,7 +36,7 @@ class MainActivity : AppCompatActivity() {
         lista = vertical()
         col.addView(lista)
 
-        col.addView(texto("Os vídeos ficam na galeria, na pasta Movies/Saque. Nada é enviado para a internet.\nVersão 2.0.0", 13f, Cor.MUDO).apply {
+        col.addView(texto("Os vídeos ficam na galeria, na pasta Movies/Saque. Nada é enviado para a internet.\nVersão " + (runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""), 13f, Cor.MUDO).apply {
             setPadding(0, dp(28), 0, 0); gravity = Gravity.CENTER
         })
         setContentView(ScrollView(this).apply { addView(col) })

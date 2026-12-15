@@ -8,8 +8,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-const val PRE = 8_000L   // segundos antes de cada lance no corte
-const val POS = 3_000L   // segundos depois
+const val PRE = 30_000L  // 30 segundos antes de cada lance no corte
+const val POS = 3_000L   // 3 segundos depois
 
 class Evento(
     val id: Long,
@@ -19,16 +19,18 @@ class Evento(
     val hora: Long,
     val placar: String,
     val set: Int,
-    val desc: String
+    val desc: String,
+    var corte: String = ""     // vídeo curto do lance (30 s antes + 3 s depois)
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id).put("tipo", tipo).put("parte", parte).put("tVideo", tVideo)
-        .put("hora", hora).put("placar", placar).put("set", set).put("desc", desc)
+        .put("hora", hora).put("placar", placar).put("set", set).put("desc", desc).put("corte", corte)
 
     companion object {
         fun de(o: JSONObject) = Evento(
             o.optLong("id"), o.optString("tipo"), o.optInt("parte"), o.optLong("tVideo"),
-            o.optLong("hora"), o.optString("placar"), o.optInt("set", 1), o.optString("desc")
+            o.optLong("hora"), o.optString("placar"), o.optInt("set", 1), o.optString("desc"),
+            o.optString("corte")
         )
     }
 }
@@ -135,6 +137,7 @@ class Jogo(
 object Repo {
     private fun pasta(c: Context) = File(c.filesDir, "jogos").apply { mkdirs() }
 
+    @Synchronized
     fun salvar(c: Context, j: Jogo) {
         val tmp = File(pasta(c), j.id + ".tmp")
         tmp.writeText(j.json().toString())

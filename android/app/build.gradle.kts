@@ -12,7 +12,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = (project.findProperty("codigoVersao") as String?)?.toIntOrNull() ?: 1
-        versionName = "2.1.0"
+        versionName = "2.2.0"
     }
 
     // chave própria guardada no GitHub (cache), para todas as versões terem a mesma assinatura

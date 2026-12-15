@@ -31,6 +31,8 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
             android:screenOrientation="sensorLandscape" />
 
-        <activity android:name=".JogoActivity" />
+        <activity
+            android:name=".JogoActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density" />
     </application>
 </manifest>

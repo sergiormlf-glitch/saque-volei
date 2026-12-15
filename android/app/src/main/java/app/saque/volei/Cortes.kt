@@ -14,11 +14,56 @@ import java.nio.ByteBuffer
 /*
  * Corta um trecho do vídeo do jogo sem perder qualidade (copia os quadros, não recodifica).
  * O corte começa no quadro-chave mais próximo antes do ponto pedido, então pode
- * começar até 1 ou 2 segundos antes.
+ * começar até 1 segundo antes.
+ * Quando o lance cai logo depois de uma troca automática de arquivo, o corte junta
+ * o fim do arquivo anterior com o começo do novo, para ter os 30 segundos inteiros.
  */
 object Cortes {
 
-    fun cortar(c: Context, origem: Uri, iniMs: Long, fimMs: Long, nome: String): Uri? {
+    class Trecho(val uri: Uri, val iniMs: Long, val fimMs: Long)
+
+    private fun tipo(f: MediaFormat) = (f.getString(MediaFormat.KEY_MIME) ?: "").substringBefore('/')
+
+    /* formatos de vídeo e áudio de um arquivo, por tipo ("video", "audio") */
+    private fun formatos(c: Context, u: Uri): Map<String, MediaFormat> {
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(c, u, null)
+            (0 until ex.trackCount).map { ex.getTrackFormat(it) }
+                .filter { tipo(it) == "video" || tipo(it) == "audio" }
+                .associateBy { tipo(it) }
+        } catch (e: Exception) {
+            emptyMap()
+        } finally {
+            ex.release()
+        }
+    }
+
+    private fun igual(a: MediaFormat, b: MediaFormat, chave: String, numero: Boolean): Boolean {
+        if (a.containsKey(chave) != b.containsKey(chave)) return false
+        if (!a.containsKey(chave)) return true
+        return if (numero) a.getInteger(chave) == b.getInteger(chave)
+        else a.getByteBuffer(chave) == b.getByteBuffer(chave)
+    }
+
+    /* dois arquivos só podem ser emendados se foram gravados com a mesma configuração */
+    fun compativeis(c: Context, a: Uri, b: Uri): Boolean {
+        val fa = formatos(c, a)
+        val fb = formatos(c, b)
+        if (fa.keys != fb.keys || "video" !in fa) return false
+        for ((k, x) in fa) {
+            val y = fb.getValue(k)
+            if (x.getString(MediaFormat.KEY_MIME) != y.getString(MediaFormat.KEY_MIME)) return false
+            val nums = if (k == "video") listOf(MediaFormat.KEY_WIDTH, MediaFormat.KEY_HEIGHT)
+            else listOf(MediaFormat.KEY_SAMPLE_RATE, MediaFormat.KEY_CHANNEL_COUNT)
+            if (!nums.all { igual(x, y, it, true) }) return false
+            if (!listOf("csd-0", "csd-1").all { igual(x, y, it, false) }) return false
+        }
+        return true
+    }
+
+    fun cortar(c: Context, trechos: List<Trecho>, nome: String): Uri? {
+        if (trechos.isEmpty()) return null
         val cr = c.contentResolver
         val cv = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, nome)
@@ -27,14 +72,13 @@ object Cortes {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val destino = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv) ?: return null
-        val ex = MediaExtractor()
         var mux: MediaMuxer? = null
         var ok = false
         try {
-            ex.setDataSource(c, origem, null)
+            val primeiro = trechos.first().uri
             val rot = runCatching {
                 MediaMetadataRetriever().run {
-                    setDataSource(c, origem)
+                    setDataSource(c, primeiro)
                     val r = extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                     release()
                     r
@@ -43,54 +87,71 @@ object Cortes {
             cr.openFileDescriptor(destino, "rw")?.use { pfd ->
                 val m = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 mux = m
-                val mapa = HashMap<Int, Int>()
-                var trilhaVideo = -1
+                // trilhas de saída montadas a partir do primeiro arquivo
+                val saida = HashMap<String, Int>()
                 var maior = 1 shl 20
-                for (i in 0 until ex.trackCount) {
-                    val f = ex.getTrackFormat(i)
-                    val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
-                    if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                        mapa[i] = m.addTrack(f)
-                        ex.selectTrack(i)
-                        if (mime.startsWith("video/")) trilhaVideo = i
-                        if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) maior = maxOf(maior, f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
-                    }
+                for ((k, f) in formatos(c, primeiro)) {
+                    saida[k] = m.addTrack(f)
+                    if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) maior = maxOf(maior, f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
                 }
-                if (trilhaVideo < 0) return@use
+                if ("video" !in saida) return@use
                 m.setOrientationHint(rot)
                 m.start()
                 val buf = ByteBuffer.allocate(maxOf(maior, 16 shl 20))
                 val info = MediaCodec.BufferInfo()
-                ex.seekTo(iniMs.coerceAtLeast(0) * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                val fimUs = fimMs * 1000
-                var base = -1L
+                var desloc = 0L
                 var escritos = 0
-                val acabou = HashSet<Int>()
-                while (true) {
-                    val t = ex.sampleTime
-                    if (t < 0) break
-                    val trilha = ex.sampleTrackIndex
-                    if (t > fimUs) {
-                        // esta trilha terminou; quando todas terminarem, para
-                        acabou.add(trilha)
-                        if (acabou.containsAll(mapa.keys)) break
-                        ex.advance()
-                        continue
+                for (tr in trechos) {
+                    val ex = MediaExtractor()
+                    var ultimo = desloc
+                    try {
+                        ex.setDataSource(c, tr.uri, null)
+                        val mapa = HashMap<Int, Int>()
+                        var trilhaVideo = -1
+                        for (i in 0 until ex.trackCount) {
+                            val k = tipo(ex.getTrackFormat(i))
+                            val destinoTrilha = saida[k] ?: continue
+                            mapa[i] = destinoTrilha
+                            ex.selectTrack(i)
+                            if (k == "video") trilhaVideo = i
+                        }
+                        if (trilhaVideo < 0) continue
+                        ex.seekTo(tr.iniMs.coerceAtLeast(0) * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                        val fimUs = tr.fimMs * 1000
+                        var base = -1L
+                        val acabou = HashSet<Int>()
+                        while (true) {
+                            val t = ex.sampleTime
+                            if (t < 0) break
+                            val trilha = ex.sampleTrackIndex
+                            if (t > fimUs) {
+                                // esta trilha terminou; quando todas terminarem, para
+                                acabou.add(trilha)
+                                if (acabou.containsAll(mapa.keys)) break
+                                ex.advance()
+                                continue
+                            }
+                            if (base < 0) {
+                                if (trilha != trilhaVideo) { ex.advance(); continue }
+                                base = t
+                            }
+                            if (t < base) { ex.advance(); continue }
+                            val n = ex.readSampleData(buf, 0)
+                            if (n < 0) break
+                            info.offset = 0
+                            info.size = n
+                            info.presentationTimeUs = t - base + desloc
+                            info.flags = if ((ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                            m.writeSampleData(mapa.getValue(trilha), buf, info)
+                            ultimo = maxOf(ultimo, info.presentationTimeUs)
+                            escritos++
+                            ex.advance()
+                        }
+                    } finally {
+                        ex.release()
                     }
-                    if (base < 0) {
-                        if (trilha != trilhaVideo) { ex.advance(); continue }
-                        base = t
-                    }
-                    if (t < base) { ex.advance(); continue }
-                    val n = ex.readSampleData(buf, 0)
-                    if (n < 0) break
-                    info.offset = 0
-                    info.size = n
-                    info.presentationTimeUs = t - base
-                    info.flags = if ((ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                    m.writeSampleData(mapa[trilha]!!, buf, info)
-                    escritos++
-                    ex.advance()
+                    // o próximo trecho começa logo depois do último quadro escrito
+                    desloc = ultimo + 40_000
                 }
                 m.stop()
                 ok = escritos > 0
@@ -99,7 +160,6 @@ object Cortes {
             ok = false
         } finally {
             runCatching { mux?.release() }
-            ex.release()
         }
         if (!ok) {
             runCatching { cr.delete(destino, null, null) }
@@ -109,25 +169,60 @@ object Cortes {
         return destino
     }
 
-    /* gera os cortes que faltam; avisa o progresso (feitos, total). Roda fora da tela principal. */
-    fun gerarFaltando(c: Context, j: Jogo, progresso: (Int, Int) -> Unit): Int {
-        val lista = j.eventos.filter { it.tipo == "lance" && it.corte.isEmpty() && it.parte > 0 }
-            .filter { j.partes.getOrNull(it.parte - 1)?.uri?.isNotEmpty() == true }
-            .sortedBy { it.hora }
-        var feitos = 0
-        lista.forEachIndexed { i, e ->
-            progresso(i, lista.size)
-            val p = j.partes[e.parte - 1]
-            val num = j.eventos.filter { it.tipo == "lance" }.sortedBy { it.hora }.indexOf(e) + 1
-            val nome = j.nomeArquivo(e.parte).replace("_parte${e.parte}", "") + "_lance%02d".format(num)
-            val u = cortar(c, Uri.parse(p.uri), e.tVideo - PRE, e.tVideo + POS, nome)
-            if (u != null) {
-                e.corte = u.toString()
-                feitos++
-                Repo.salvar(c, j)
+    /* de onde sai o vídeo de um lance: 30 s antes e 3 s depois, emendando com a parte anterior se precisar */
+    fun trechosDo(c: Context, j: Jogo, e: Evento): List<Trecho> {
+        val p = j.partes.getOrNull(e.parte - 1) ?: return emptyList()
+        if (p.uri.isEmpty()) return emptyList()
+        val atual = Trecho(Uri.parse(p.uri), e.tVideo - PRE, e.tVideo + POS)
+        val falta = PRE - e.tVideo
+        val ant = j.partes.getOrNull(e.parte - 2)
+        if (falta > 1000 && p.emenda && ant != null && ant.uri.isNotEmpty() && ant.dur > 0) {
+            val uAnt = Uri.parse(ant.uri)
+            if (compativeis(c, uAnt, atual.uri)) {
+                return listOf(Trecho(uAnt, (ant.dur - falta).coerceAtLeast(0), ant.dur), atual)
             }
         }
-        progresso(lista.size, lista.size)
-        return feitos
+        return listOf(atual)
+    }
+
+    private val ocupados = HashSet<String>()
+    private val trava = Object()
+
+    /*
+     * Gera os vídeos dos lances que faltam, lendo o jogo do disco. Só um de cada vez por jogo,
+     * mesmo que a tela seja aberta de novo (girar ou dobrar o celular). Devolve o jogo atualizado.
+     */
+    fun gerar(c: Context, id: String, progresso: (Int, Int) -> Unit): Jogo? {
+        synchronized(trava) {
+            while (id in ocupados) trava.wait()
+            ocupados.add(id)
+        }
+        try {
+            val j = Repo.carregar(c, id) ?: return null
+            val lances = j.eventos.filter { it.tipo == "lance" }.sortedBy { it.hora }
+            val lista = lances.filter { it.corte.isEmpty() && it.parte > 0 && j.partes.getOrNull(it.parte - 1)?.uri?.isNotEmpty() == true }
+            lista.forEachIndexed { i, e ->
+                progresso(i, lista.size)
+                val num = lances.indexOf(e) + 1
+                val nome = j.nomeArquivo(e.parte).replace("_parte${e.parte}", "") + "_lance%02d".format(num)
+                val u = cortar(c, trechosDo(c, j, e), nome)
+                if (u != null) {
+                    e.corte = u.toString()
+                    // se o jogo foi apagado da lista enquanto isso, não recria
+                    if (Repo.existe(c, id)) Repo.salvar(c, j)
+                }
+            }
+            progresso(lista.size, lista.size)
+            return j
+        } finally {
+            synchronized(trava) {
+                ocupados.remove(id)
+                trava.notifyAll()
+            }
+        }
+    }
+
+    fun faltando(j: Jogo) = j.eventos.count {
+        it.tipo == "lance" && it.corte.isEmpty() && it.parte > 0 && j.partes.getOrNull(it.parte - 1)?.uri?.isNotEmpty() == true
     }
 }

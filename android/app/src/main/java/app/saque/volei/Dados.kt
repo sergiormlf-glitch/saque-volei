@@ -35,11 +35,12 @@ class Evento(
     }
 }
 
-class Parte(var nome: String, var uri: String = "", var inicio: Long = 0L, var dur: Long = 0L, var erro: String = "") {
-    fun json(): JSONObject = JSONObject().put("nome", nome).put("uri", uri).put("inicio", inicio).put("dur", dur).put("erro", erro)
+/* emenda = esta parte começou logo depois da anterior (troca automática de arquivo), sem pausa no meio */
+class Parte(var nome: String, var uri: String = "", var inicio: Long = 0L, var dur: Long = 0L, var erro: String = "", var emenda: Boolean = false) {
+    fun json(): JSONObject = JSONObject().put("nome", nome).put("uri", uri).put("inicio", inicio).put("dur", dur).put("erro", erro).put("emenda", emenda)
 
     companion object {
-        fun de(o: JSONObject) = Parte(o.optString("nome"), o.optString("uri"), o.optLong("inicio"), o.optLong("dur"), o.optString("erro"))
+        fun de(o: JSONObject) = Parte(o.optString("nome"), o.optString("uri"), o.optLong("inicio"), o.optLong("dur"), o.optString("erro"), o.optBoolean("emenda"))
     }
 }
 
@@ -151,6 +152,8 @@ object Repo {
         (pasta(c).listFiles { f -> f.name.endsWith(".json") } ?: emptyArray())
             .mapNotNull { f -> runCatching { Jogo.de(JSONObject(f.readText())) }.getOrNull() }
             .sortedByDescending { it.criado }
+
+    fun existe(c: Context, id: String) = File(pasta(c), "$id.json").exists()
 
     fun apagar(c: Context, id: String) {
         File(pasta(c), "$id.json").delete()

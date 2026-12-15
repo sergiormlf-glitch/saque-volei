@@ -1,6 +1,7 @@
 package app.saque.volei
 
 import android.content.ContentValues
+import android.hardware.camera2.CameraCharacteristics
 import android.provider.MediaStore
 import android.util.Range
 import android.view.View
@@ -29,6 +30,8 @@ import androidx.core.content.ContextCompat
  * (por exemplo uma câmera externa por Wi-Fi) entra como outra FonteVideo
  * e aparece no quadro pequeno da tela de gravação.
  */
+const val LIMITE_ARQUIVO = 3_800_000_000L
+
 interface FonteVideo {
     val titulo: String
     val vista: View
@@ -83,10 +86,27 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
     var em4k = false
         private set
 
+    /* bytes por segundo da qualidade em uso (para a conta de espaço) */
+    fun taxa(): Long = when {
+        em4k -> 5_050_000L
+        qualidade == "1080p60" -> 2_550_000L
+        else -> 1_550_000L
+    }
+
+    /* o celular oferece 60 quadros por segundo para apps nesta lente? */
+    fun aceita60(info: CameraInfo): Boolean = runCatching {
+        Camera2CameraInfo.from(info)
+            .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.any { it.upper >= 60 } ?: false
+    }.getOrDefault(false)
+
     fun montar(): String {
         val p = provider ?: return ""
         val info = lentes[idx]
         val id = idDe(info)
+        // se a troca falhar, nada fica preso à câmera antiga
+        captura = null
+        camera = null
         p.unbindAll()
         val seletor = CameraSelector.Builder()
             .addCameraFilter { lista -> lista.filter { idDe(it) == id } }
@@ -95,7 +115,7 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
         val qualidades = caps.getSupportedQualities(DynamicRange.SDR)
         val tem1080 = qualidades.contains(Quality.FHD)
         val usar4k = qualidade == "4k30" && qualidades.contains(Quality.UHD)
-        val quer60 = qualidade == "1080p60" && tem1080
+        val quer60 = qualidade == "1080p60" && tem1080 && aceita60(info)
         em4k = usar4k
         fun gravador() = Recorder.Builder()
             .setQualitySelector(
@@ -146,6 +166,8 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
         }
         return MediaStoreOutputOptions.Builder(act.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
             .setContentValues(cv)
+            // trava de segurança: nenhum arquivo passa de ~3,8 GB; se chegar lá, o app fecha e abre outro sozinho
+            .setFileSizeLimit(LIMITE_ARQUIVO)
             .build()
     }
 

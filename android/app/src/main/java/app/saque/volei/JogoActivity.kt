@@ -30,18 +30,21 @@ class JogoActivity : AppCompatActivity() {
 
     /* cria os vídeos curtos dos lances (30 s antes + 3 s depois), um por um, em segundo plano */
     private fun gerarCortes() {
-        val faltam = j.eventos.count { it.tipo == "lance" && it.corte.isEmpty() && it.parte > 0 && j.partes.getOrNull(it.parte - 1)?.uri?.isNotEmpty() == true }
+        val faltam = Cortes.faltando(j)
         if (faltam == 0 || cortando) return
         cortando = true
+        val id = j.id
         Thread {
-            val feitos = Cortes.gerarFaltando(applicationContext, j) { f, t ->
+            val novo = Cortes.gerar(applicationContext, id) { f, t ->
                 runOnUiThread { tvCortes?.text = "Preparando os vídeos dos lances: ${f} de ${t}…" }
             }
             runOnUiThread {
                 cortando = false
-                if (!isFinishing) {
+                if (!isFinishing && !isDestroyed) {
+                    if (novo != null) j = novo
                     montar()
-                    aviso(if (feitos == faltam) "Vídeos dos lances prontos em Movies/Saque/Lances" else "Fiz $feitos de $faltam vídeos de lances")
+                    val sobra = Cortes.faltando(j)
+                    aviso(if (sobra == 0) "Vídeos dos lances prontos em Movies/Saque/Lances" else "Fiz ${faltam - sobra} de $faltam vídeos de lances")
                 }
             }
         }.start()

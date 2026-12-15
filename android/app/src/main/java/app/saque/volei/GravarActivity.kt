@@ -3,6 +3,9 @@ package app.saque.volei
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.MediaMetadataRetriever
+import android.os.BatteryManager
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -46,7 +49,14 @@ class GravarActivity : AppCompatActivity() {
     private var retomar = false
     private var depoisDeFechar: (() -> Unit)? = null
     private var cameraPronta = false
-    private var avisoEspaco = false
+    private var avisoEspaco = 0          // 0 = nada; 1 = avisou ~20 min; 2 = avisou ~5 min
+    private var avisoBateria = false
+    private var proximaEmenda = false     // a próxima parte continua a anterior sem pausa
+    private var paradaSegura = false      // o app parou de propósito (bateria/espaço): não volta sozinho
+    private var trocouPorCalor = false
+    private var fpsConferido = false
+    private val reinicios = ArrayDeque<Long>()
+    private var ultimaChecagem = 0L
 
     private class Acao(val estado: JSONObject, val ids: MutableList<Long> = mutableListOf())
     private val pilha = ArrayDeque<Acao>()
@@ -118,7 +128,7 @@ class GravarActivity : AppCompatActivity() {
             tvEtiqueta.text = etiqueta
             conferirQualidade(etiqueta)
             cameraPronta = true
-            if (retomar) { retomar = false; iniciarParte() }
+            if (retomar) { retomar = false; proximaEmenda = false; iniciarParte() }
         }, { erro -> mostrarAviso(erro) })
     }
 
@@ -151,6 +161,8 @@ class GravarActivity : AppCompatActivity() {
             .setSingleChoiceItems(textos, ops.indexOf(cam.qualidade).coerceAtLeast(0)) { d, i ->
                 d.dismiss()
                 cam.qualidade = ops[i]
+                fpsConferido = false
+                trocouPorCalor = false
                 prefs.edit().putString("qualidade", ops[i]).apply()
                 tvAviso.visibility = View.GONE
                 val et = runCatching { cam.montar() }.getOrElse { "erro ao trocar" }
@@ -166,9 +178,29 @@ class GravarActivity : AppCompatActivity() {
     private val calor = PowerManager.OnThermalStatusChangedListener { st ->
         if (st >= PowerManager.THERMAL_STATUS_SEVERE) {
             mostrarAviso("O celular está muito quente. Tire da capa e do sol" + if (cam.qualidade != "1080p30") "; se puder, troque para 1080p 30." else ".")
+            if (st >= PowerManager.THERMAL_STATUS_CRITICAL) baixarPorCalor()
         } else if (st == PowerManager.THERMAL_STATUS_MODERATE && cam.qualidade == "4k30") {
             mostrarAviso("O celular está esquentando com o 4K. Deixe na sombra e sem capa.")
         }
+    }
+
+    /* calor crítico: troca sozinho para 1080p 30 para o Android não desligar a câmera */
+    private fun baixarPorCalor() {
+        if (trocouPorCalor || cam.qualidade == "1080p30") return
+        trocouPorCalor = true
+        val trocar = {
+            cam.qualidade = "1080p30"
+            val et = runCatching { cam.montar() }.getOrElse { "erro ao trocar" }
+            tvEtiqueta.text = et
+            mostrarAviso("Celular muito quente: troquei para 1080p 30 para não parar a gravação")
+        }
+        val g = gravacao
+        if (g == null || pausado) { trocar(); return }
+        depoisDeFechar = {
+            trocar()
+            continuarEmendando(600L)
+        }
+        g.stop()
     }
 
     /* ---------- tela ---------- */
@@ -321,15 +353,56 @@ class GravarActivity : AppCompatActivity() {
             if (gravacao != null) {
                 tvTempo.text = tempo(totalGravado())
                 if (!pausado) tvRec.alpha = if ((SystemClock.elapsedRealtime() / 600) % 2 == 0L) 1f else 0.35f
-                if (!pausado && tParte() > 30 * 60_000L && depoisDeFechar == null) dividir()
+                // troca de arquivo de segurança; o normal é trocar logo depois de um ponto (ver ponto())
+                if (!pausado && tParte() > limiteParte() && depoisDeFechar == null) dividir()
             }
             linha.invalidate()
-            if (!avisoEspaco && livre() < 1_000_000_000L) {
-                avisoEspaco = true
-                mostrarAviso("Pouco espaço no celular: menos de 1 GB livre")
+            val agora = SystemClock.elapsedRealtime()
+            if (agora - ultimaChecagem > 15_000L) {
+                ultimaChecagem = agora
+                conferirEspaco()
+                conferirBateria()
             }
             relogio.postDelayed(this, 500)
         }
+    }
+
+    /* tamanho de cada arquivo: 4K troca a cada ~10 min, 1080p a cada ~20 min (perde menos se o celular desligar) */
+    private fun limiteParte(): Long = if (cam.em4k) 10 * 60_000L else 20 * 60_000L
+    private fun parteBoa(): Long = if (cam.em4k) 7 * 60_000L else 15 * 60_000L
+
+    private fun minutosLivres(): Long = livre() / cam.taxa().coerceAtLeast(1) / 60
+
+    private fun conferirEspaco() {
+        val min = minutosLivres()
+        when {
+            gravacao != null && min < 2 -> pararSeguro("O espaço do celular acabou. Parei e salvei o vídeo. Libere espaço para continuar.")
+            min < 6 && avisoEspaco < 2 -> { avisoEspaco = 2; mostrarAviso("Espaço para só uns $min minutos de vídeo nesta qualidade") }
+            min < 20 && avisoEspaco < 1 -> { avisoEspaco = 1; mostrarAviso("Espaço para uns $min minutos de vídeo nesta qualidade") }
+        }
+    }
+
+    private fun conferirBateria() {
+        val b = runCatching { registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull() ?: return
+        val nivel = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val escala = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        if (nivel < 0) return
+        val pct = nivel * 100 / escala
+        val carregando = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        if (carregando) return
+        when {
+            pct <= 3 && gravacao != null -> pararSeguro("Bateria em $pct%. Parei e salvei o vídeo antes do celular desligar.")
+            pct <= 15 && !avisoBateria -> { avisoBateria = true; mostrarAviso("Bateria em $pct%. Ligue o carregador ou um power bank.") }
+        }
+    }
+
+    /* fecha o arquivo direitinho (para não perder o vídeo) e não volta a gravar sozinho */
+    private fun pararSeguro(msg: String) {
+        val g = gravacao ?: return
+        if (paradaSegura) return
+        paradaSegura = true
+        depoisDeFechar = { mostrarAviso(msg); paradaSegura = false }
+        g.stop()
     }
 
     private fun livre(): Long = runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE)
@@ -340,6 +413,7 @@ class GravarActivity : AppCompatActivity() {
         runCatching { (getSystemService(POWER_SERVICE) as PowerManager).addThermalStatusListener(ContextCompat.getMainExecutor(this), calor) }
         if (retomar && cameraPronta && gravacao == null) {
             retomar = false
+            proximaEmenda = false
             relogio.postDelayed({ if (gravacao == null) iniciarParte() }, 700)
         }
     }
@@ -381,17 +455,29 @@ class GravarActivity : AppCompatActivity() {
         if (gravacao != null) return
         val n = j.partes.size + 1
         val nome = j.nomeArquivo(n)
-        val parte = Parte("$nome.mp4", inicio = System.currentTimeMillis())
+        val parte = Parte("$nome.mp4", inicio = System.currentTimeMillis(), emenda = proximaEmenda)
+        proximaEmenda = false
         j.partes.add(parte)
         var prep = vc.output.prepareRecording(this, cam.opcoesArquivo(nome))
         if (j.som && temMic()) prep = prep.withAudioEnabled()
         durNs = 0L
         pausado = false
         statusEm = SystemClock.elapsedRealtime()
-        gravacao = prep.start(ContextCompat.getMainExecutor(this)) { ev -> aoEvento(ev, parte) }
+        try {
+            gravacao = prep.start(ContextCompat.getMainExecutor(this)) { ev -> aoEvento(ev, parte) }
+            tentativasInicio = 0
+        } catch (e: IllegalStateException) {
+            // a câmera ainda está fechando o arquivo anterior: tenta de novo daqui a pouco
+            j.partes.remove(parte)
+            proximaEmenda = parte.emenda
+            if (tentativasInicio++ < 10) relogio.postDelayed({ if (!isFinishing && gravacao == null && !retomar) iniciarParte() }, 300)
+            else { tentativasInicio = 0; mostrarAviso("Não consegui voltar a gravar. Toque em Gravar.") }
+            return
+        }
         salvar()
         atualizar()
     }
+    private var tentativasInicio = 0
 
     private fun aoEvento(ev: VideoRecordEvent, parte: Parte) {
         when (ev) {
@@ -413,20 +499,72 @@ class GravarActivity : AppCompatActivity() {
                 gravacao = null
                 pausado = false
                 salvar()
+                if (parte.uri.isNotEmpty() && !fpsConferido) conferirQuadros(Uri.parse(parte.uri))
                 val seguir = depoisDeFechar
                 depoisDeFechar = null
-                seguir?.invoke()
+                if (seguir != null) seguir()
+                else if (!retomar && !isFinishing) paradaInesperada(ev.error)
                 if (!isFinishing) atualizar()
             }
             else -> {}
         }
     }
 
-    /* fecha o arquivo atual e começa outro (fim de set e a cada 30 minutos) */
+    /* fecha o arquivo atual e começa outro na hora (fim de set e troca de arquivo de segurança) */
     private fun dividir() {
         val g = gravacao ?: return
-        depoisDeFechar = { relogio.postDelayed({ if (!isFinishing && gravacao == null && !retomar) iniciarParte() }, 300) }
+        if (pausado) return
+        depoisDeFechar = { continuarEmendando(150L) }
         g.stop()
+    }
+
+    /* abre o próximo arquivo logo em seguida, marcado como continuação do anterior */
+    private fun continuarEmendando(espera: Long) {
+        proximaEmenda = true
+        relogio.postDelayed({
+            if (!isFinishing && gravacao == null && !retomar) iniciarParte()
+        }, espera)
+    }
+
+    /* a gravação parou sem ninguém pedir (câmera caiu, arquivo no limite): volta sozinha */
+    private fun paradaInesperada(erro: Int) {
+        if (erro == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
+            mostrarAviso("O espaço do celular acabou e a gravação parou. O vídeo até aqui foi salvo.")
+            return
+        }
+        val agora = SystemClock.elapsedRealtime()
+        while (reinicios.isNotEmpty() && agora - reinicios.first() > 5 * 60_000L) reinicios.removeFirst()
+        if (reinicios.size >= 4) {
+            mostrarAviso("A câmera parou várias vezes. Toque em Gravar para tentar de novo.")
+            return
+        }
+        reinicios.addLast(agora)
+        if (erro != VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED)
+            mostrarAviso("A gravação parou sozinha e eu voltei a gravar. O vídeo até aqui está salvo.")
+        continuarEmendando(if (erro == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED) 150L else 1000L)
+    }
+
+    /* confere quantos quadros por segundo o celular gravou de verdade na primeira parte */
+    private fun conferirQuadros(u: Uri) {
+        fpsConferido = true
+        val pediu60 = cam.qualidade == "1080p60"
+        Thread {
+            val fps = runCatching {
+                MediaMetadataRetriever().run {
+                    setDataSource(applicationContext, u)
+                    val n = extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toDoubleOrNull()
+                    val d = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDoubleOrNull()
+                    release()
+                    if (n != null && d != null && d > 2000) n * 1000 / d else null
+                }
+            }.getOrNull() ?: return@Thread
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                val real = Math.round(fps).toInt()
+                tvEtiqueta.text = tvEtiqueta.text.toString().replace(Regex("\\d+ FPS"), "$real FPS")
+                if (pediu60 && fps < 45) mostrarAviso("Você pediu 60 quadros, mas o celular gravou a $real. A imagem está boa, só a câmera lenta fica menos suave.")
+            }
+        }.start()
     }
 
     /* ---------- placar e lances ---------- */
@@ -434,7 +572,15 @@ class GravarActivity : AppCompatActivity() {
     private fun parteAtual() = if (gravacao != null) j.partes.size else 0
 
     private fun evento(tipo: String, desc: String): Evento {
-        val e = Evento(System.nanoTime(), tipo, parteAtual(), tParte(), System.currentTimeMillis(), j.placar(), j.setAtual, desc)
+        var parte = parteAtual()
+        var t = tParte()
+        // no segundo em que o app troca de arquivo, o lance fica no fim do arquivo anterior
+        val ultima = j.partes.lastOrNull()
+        if (parte == 0 && ultima != null && ultima.uri.isNotEmpty() && (depoisDeFechar != null || proximaEmenda)) {
+            parte = j.partes.size
+            t = ultima.dur
+        }
+        val e = Evento(System.nanoTime(), tipo, parte, t, System.currentTimeMillis(), j.placar(), j.setAtual, desc)
         j.eventos.add(e)
         return e
     }
@@ -458,6 +604,8 @@ class GravarActivity : AppCompatActivity() {
         a.ids += evento("ponto", "Ponto ${j.times[t]}").id
         salvar()
         atualizar()
+        // a jogada acabou: bom momento para trocar de arquivo sem cortar nenhum rali
+        if (gravacao != null && !pausado && depoisDeFechar == null && tParte() > parteBoa()) dividir()
         checarSet(t)
     }
 
@@ -570,6 +718,7 @@ class GravarActivity : AppCompatActivity() {
         if (gravacao != null) { aviso("Pause e finalize a parte antes de trocar a câmera"); return }
         if (cam.lentes.size < 2) { aviso("Este celular mostra só uma câmera traseira para apps"); return }
         cam.idx = (cam.idx + 1) % cam.lentes.size
+        fpsConferido = false
         val et = runCatching { cam.montar() }.getOrElse { "erro ao trocar" }
         tvEtiqueta.text = et
         tvAviso.visibility = View.GONE
@@ -614,7 +763,7 @@ class GravarActivity : AppCompatActivity() {
         val uma = { if (!feito) { feito = true; salvar(); depois() } }
         depoisDeFechar = uma
         g.stop()
-        relogio.postDelayed({ uma() }, 4000)
+        relogio.postDelayed({ uma() }, 10_000)
     }
 
     private fun finalizar() {

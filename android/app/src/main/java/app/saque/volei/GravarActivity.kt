@@ -17,6 +17,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -33,6 +34,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import org.json.JSONObject
 import kotlin.math.min
 
@@ -85,6 +87,7 @@ class GravarActivity : AppCompatActivity() {
     private lateinit var tvInsta: TextView
     private var instaUso = false                 // conectada para este jogo
     private var instaGravando: Externa? = null
+    private var instaParada = false             // parada à mão: não volta sozinha na próxima parte
     private var instaChecagem = 0L
     private var instaTexto = ""
 
@@ -125,7 +128,8 @@ class GravarActivity : AppCompatActivity() {
         val faltam = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
             .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (faltam.isEmpty()) ligarCamera() else pedirPermissao.launch(faltam.toTypedArray())
-        if (savedInstanceState == null && intent.getBooleanExtra("insta", false)) ligarInsta()
+        // ao continuar um jogo que já usava a câmera, conecta de novo
+        if (savedInstanceState == null && (intent.getBooleanExtra("insta", false) || j.externas.isNotEmpty())) ligarInsta()
         atualizar()
     }
 
@@ -141,6 +145,7 @@ class GravarActivity : AppCompatActivity() {
             cam.zoom(prefs.getFloat("zoom", 1f))
             btZoom.text = rotuloZoom()
             if (retomar) { retomar = false; proximaEmenda = false; iniciarParte() }
+            if (j.som && !temMic()) mostrarAviso("Sem acesso ao microfone: o vídeo vai ficar sem som e os dois vídeos não se acertam. Libere o Microfone nos ajustes do app.")
         }, { erro -> mostrarAviso(erro) })
     }
 
@@ -438,20 +443,23 @@ class GravarActivity : AppCompatActivity() {
         super.onStart()
         relogio.post(tique)
         runCatching { (getSystemService(POWER_SERVICE) as PowerManager).addThermalStatusListener(ContextCompat.getMainExecutor(this), calor) }
-        if (retomar && cameraPronta && gravacao == null) {
-            retomar = false
-            proximaEmenda = false
-            relogio.postDelayed({ if (gravacao == null) iniciarParte() }, 700)
-        }
+        if (retomar && cameraPronta && gravacao == null) voltarAGravar()
+    }
+
+    private fun voltarAGravar() {
+        retomar = false
+        proximaEmenda = false
+        relogio.postDelayed({ if (gravacao == null && !isFinishing) iniciarParte() }, 700)
     }
 
     override fun onStop() {
         relogio.removeCallbacks(tique)
         runCatching { (getSystemService(POWER_SERVICE) as PowerManager).removeThermalStatusListener(calor) }
         if (gravacao != null) {
-            retomar = true
+            // se estava em pausa, não volta a gravar sozinho
+            retomar = !pausado
             gravacao?.stop()
-        }
+        } else if (proximaEmenda && !isFinishing) retomar = true
         Repo.salvarGravacao(this, j)
         super.onStop()
     }
@@ -522,7 +530,8 @@ class GravarActivity : AppCompatActivity() {
                 parte.dur = ev.recordingStats.recordedDurationNanos / 1_000_000L
                 val uri = ev.outputResults.outputUri
                 if (uri != Uri.EMPTY) parte.uri = uri.toString()
-                if (ev.hasError()) parte.erro = "erro ${ev.error}" + (ev.cause?.message?.let { ": $it" } ?: "")
+                // sair do app desliga a câmera: não é defeito do vídeo
+                if (ev.hasError() && !(ev.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE && parte.uri.isNotEmpty())) parte.erro = "erro ${ev.error}" + (ev.cause?.message?.let { ": $it" } ?: "")
                 if (parte.uri.isEmpty()) mostrarAviso("A parte ${j.partes.indexOf(parte) + 1} não foi salva (${parte.erro})")
                 gravacao = null
                 pausado = false
@@ -531,7 +540,10 @@ class GravarActivity : AppCompatActivity() {
                 val seguir = depoisDeFechar
                 depoisDeFechar = null
                 if (seguir != null) seguir()
-                else if (!retomar && !isFinishing) paradaInesperada(ev.error)
+                // fora da tela (saiu em pausa) não volta a gravar
+                else if (!retomar && !isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) paradaInesperada(ev.error)
+                // saiu e voltou tão rápido que o arquivo só fechou agora
+                else if (retomar && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && cameraPronta && !isFinishing) voltarAGravar()
                 if (!isFinishing) atualizar()
             }
             else -> {}
@@ -721,6 +733,7 @@ class GravarActivity : AppCompatActivity() {
         if (!ok) return@conectarInsta
         if (!j.som) mostrarAviso("Este jogo está sem som. Sem som, os dois vídeos são acertados só pela hora.")
         instaUso = true
+        instaParada = false
         instaTexto = "preparando…"
         pintarInsta()
         Insta.pedir({ Insta.preparar(); Insta.estado() }) { r ->
@@ -731,7 +744,7 @@ class GravarActivity : AppCompatActivity() {
 
     /* a câmera começa junto com a primeira parte e só para no fim do jogo: as pausas são só do celular */
     private fun gravarInsta() {
-        if (!instaUso || instaGravando != null) return
+        if (!instaUso || instaParada || instaGravando != null) return
         val x = Externa(System.currentTimeMillis(), 0L, "")
         instaGravando = x
         val ctx = applicationContext
@@ -826,13 +839,24 @@ class GravarActivity : AppCompatActivity() {
 
     private fun menuInsta() {
         val itens = mutableListOf<Pair<String, () -> Unit>>()
-        if (instaGravando != null) itens += "Parar só a Insta360" to { pararInsta() }
-        else if (gravacao != null) itens += "Começar a gravar na Insta360" to { gravarInsta() }
+        if (instaGravando != null) itens += "Parar só a Insta360" to { instaParada = true; pararInsta() }
+        else if (gravacao != null) itens += "Começar a gravar na Insta360" to { instaParada = false; gravarInsta() }
         if (instaGravando == null && gravacao == null) itens += "Testar a Insta360" to { testarInsta() }
         itens += "Conectar de novo" to { ligarInsta() }
         if (instaGravando == null) itens += "Não usar a Insta360" to { instaUso = false; Insta.soltar(this); pintarInsta() }
         AlertDialog.Builder(this).setTitle("Insta360").setItems(itens.map { it.first }.toTypedArray()) { _, i -> itens[i].second() }.show()
     }
+
+    /* botões de volume, ou um controle Bluetooth de selfie: marcam o lance sem encostar na tela */
+    private fun eVolume(k: Int) = k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN
+
+    override fun onKeyDown(k: Int, ev: KeyEvent): Boolean {
+        if (!eVolume(k) || gravacao == null) return super.onKeyDown(k, ev)
+        if (ev.repeatCount == 0) lance(k == KeyEvent.KEYCODE_VOLUME_DOWN)
+        return true
+    }
+
+    override fun onKeyUp(k: Int, ev: KeyEvent): Boolean = if (eVolume(k) && gravacao != null) true else super.onKeyUp(k, ev)
 
     /* ---------- menus ---------- */
 

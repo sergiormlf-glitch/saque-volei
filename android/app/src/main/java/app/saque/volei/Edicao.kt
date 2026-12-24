@@ -89,7 +89,7 @@ fun Jogo.trechoDo(e: Evento): Pair<Long, Long> {
 /* duraOutro = tamanho do vídeo do outro ângulo, em ms (0 = não sei) */
 fun Jogo.planejar(e: Evento, modo: Int, duraOutro: (String) -> Long): Plano? {
     val p = partes.getOrNull(e.parte - 1)?.takeIf { it.uri.isNotEmpty() } ?: return null
-    val an = ancora(e.parte, e.tVideo) ?: return null
+    val an = ancora(e.parte, e.tVideo, e.id) ?: return null
     val ang = angulos.find { it.uri == an.angulo } ?: return null
     val dif = an.outroMs - an.tMs + ang.ajuste
     val (ini, fim) = trechoDo(e)
@@ -101,10 +101,5 @@ fun Jogo.planejar(e: Evento, modo: Int, duraOutro: (String) -> Long): Plano? {
 
 /* lances com as duas imagens acertadas e ainda sem o vídeo montado */
 fun Jogo.paraMontar(): List<Evento> = eventos.filter { e ->
-    e.tipo == "lance" && e.juntos.isEmpty() && partes.getOrNull(e.parte - 1)?.uri?.isNotEmpty() == true && ancora(e.parte, e.tVideo)?.let { an ->
-        val ang = angulos.find { it.uri == an.angulo } ?: return@let false
-        // a outra câmera já filmava neste momento? (e ainda, quando se sabe o tamanho do vídeo dela)
-        val la = e.tVideo + an.outroMs - an.tMs + ang.ajuste
-        la > 0 && (ang.dur == 0L || la < ang.dur)
-    } == true
+    e.tipo == "lance" && e.juntos.isEmpty() && partes.getOrNull(e.parte - 1)?.uri?.isNotEmpty() == true && ancora(e.parte, e.tVideo, e.id) != null
 }.sortedBy { it.hora }

@@ -22,6 +22,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -87,9 +88,18 @@ class DuploActivity : AppCompatActivity() {
         a.prepare()
         a.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(tocando: Boolean) { btTocar.text = if (tocando) "❚❚" else "▶" }
+            override fun onPlayerError(e: PlaybackException) = falhou("o vídeo do jogo")
+        })
+        b.addListener(object : Player.Listener {
+            override fun onPlayerError(e: PlaybackException) = falhou("o vídeo da outra câmera")
         })
         irPara(ed.de)
         a.play()
+    }
+
+    private fun falhou(qual: String) {
+        tvEstado.text = "Não consegui tocar $qual. Alguns celulares não tocam dois vídeos em 4K juntos; o vídeo continua salvo."
+        tvEstado.visibility = View.VISIBLE
     }
 
     private fun montarTela() {
@@ -255,7 +265,7 @@ class DuploActivity : AppCompatActivity() {
 
     /* escolhe o arquivo do outro ângulo que mostra este momento */
     private fun escolher(t: Long) {
-        val an = j.ancora(parte, t)
+        val an = j.ancora(parte, t, intent.getLongExtra("lance", 0L))
         val ang = j.angulos.find { it.uri == an?.angulo }
             ?: j.angulos.find { x -> x.ajuste != 0L && j.ancoras.none { it.angulo == x.uri } }
             ?: j.angulos.first()

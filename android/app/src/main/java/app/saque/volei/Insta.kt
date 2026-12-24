@@ -218,7 +218,6 @@ object Insta {
         private var fluxo: InputStream? = null
         private var pos = -1L
         private var tamanho = -1L
-        @Volatile private var fechado = false
 
         init { ir(0) }
 
@@ -242,7 +241,6 @@ object Insta {
             var ultimo: IOException? = null
             // o Wi-Fi pode falhar um instante: tenta de novo antes de desistir
             for (tentativa in 0 until 4) {
-                if (fechado) throw IOException("fechado")
                 try {
                     if (pos != ini || fluxo == null) ir(ini)
                     val b = ByteArray(total)
@@ -282,7 +280,9 @@ object Insta {
 
         override fun getSize() = tamanho
         private fun soltar() { con?.disconnect(); con = null; fluxo = null; pos = -1 }
-        override fun close() { fechado = true; soltar() }
+        // o Android chama isto depois de cada leitura, e a mesma fonte é usada de novo: só solta a conexão
+        @Synchronized
+        override fun close() = soltar()
     }
 
     const val SEM_PEDACOS = "A câmera não deixa ler só um pedaço do vídeo"
@@ -303,6 +303,7 @@ object Insta {
      * para o caso de o som não ajudar.
      */
     fun trazer(c: Context, id: String, progresso: (String) -> Unit): Int {
+        cancelar = false
         val j = Repo.carregar(c, id) ?: return 0
         val lances = faltando(j)
         var feitos = 0
@@ -326,6 +327,7 @@ object Insta {
                 val fim = ini + duracoes[k]
                 for (e in meus) {
                     if (e.hora !in ini until fim + (if (k == urls.lastIndex) 5_000 else 0)) continue
+                    if (cancelar) throw Falha(CANCELADO)
                     progresso("Trazendo da câmera: lance ${feitos + 1} de ${lances.size}…")
                     val de = (e.hora - PRE - FOLGA - ini).coerceAtLeast(0)
                     val ate = (e.hora + POS + FOLGA - ini).coerceAtMost(duracoes[k])
@@ -512,6 +514,7 @@ object Insta {
                 while (true) {
                     val n = con.inputStream.read(b)
                     if (n < 0) break
+                    if (cancelar) throw Falha(CANCELADO)
                     o.write(b, 0, n)
                     feito += n
                     if (total > 0 && feito * 100 / total != pct) { pct = feito * 100 / total; progresso("Copiando o vídeo da câmera: $pct%…") }
@@ -557,6 +560,8 @@ object Insta {
             l += true to "Vídeo de uma lente: ${nome(arqs.last())}"
             progresso("Abrindo o vídeo pelo Wi-Fi…")
             val pedacos = runCatching { Leitor(arqs.last()).close() }
+            // queda de Wi-Fi não é o mesmo que "não entrega pedaços"
+            pedacos.exceptionOrNull()?.let { if (it.message != SEM_PEDACOS) throw it }
             l += pedacos.isSuccess to if (pedacos.isSuccess) "Traz só os trechos dos lances" else "Não traz só o trecho: vai copiar o vídeo inteiro (mais demorado)"
             val f = fonte(c, arqs.last(), progresso)
             try {

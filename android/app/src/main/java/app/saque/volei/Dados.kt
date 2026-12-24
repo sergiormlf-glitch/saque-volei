@@ -117,8 +117,19 @@ class Jogo(
     val edicoes = mutableListOf<Edicao>()
 
     /* o acerto pelo som mais próximo deste ponto (até 3 min); null = o outro ângulo não mostra este momento */
-    fun ancora(parte: Int, t: Long): Ancora? = ancoras.filter { it.parte == parte }
-        .minByOrNull { kotlin.math.abs(it.tMs - t) }?.takeIf { kotlin.math.abs(it.tMs - t) < 180_000L }
+    fun ancora(parte: Int, t: Long, lance: Long = 0L): Ancora? {
+        val perto = ancoras.filter { it.parte == parte && kotlin.math.abs(it.tMs - t) < 180_000L && mostra(it, t) }
+        // o vídeo trazido para este lance vale mais que o de um lance vizinho
+        val doLance = if (lance == 0L) emptyList() else perto.filter { x -> angulos.any { it.uri == x.angulo && it.lance == lance } }
+        return doLance.ifEmpty { perto }.minByOrNull { kotlin.math.abs(it.tMs - t) }
+    }
+
+    /* neste momento o outro vídeo já tinha começado e ainda não tinha acabado? */
+    private fun mostra(x: Ancora, t: Long): Boolean {
+        val a = angulos.find { it.uri == x.angulo } ?: return true
+        val la = t + x.outroMs - x.tMs + a.ajuste
+        return la >= 0 && (a.dur == 0L || la < a.dur)
+    }
 
     val extra get() = papel == "extra"
     val doisCelulares get() = papel != "unico"

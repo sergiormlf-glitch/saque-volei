@@ -227,7 +227,14 @@ object Cortes {
             v.seekTo(zero, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val base = v.sampleTime.coerceAtLeast(0)
             val desvio = -novo(base)   // o arquivo novo começa no quadro-chave, um pouco antes do primeiro pedaço
-            if (fv.containsKey(MediaFormat.KEY_ROTATION)) m.setOrientationHint(fv.getInteger(MediaFormat.KEY_ROTATION))
+            // celular gravado com a tela virada para o outro lado: mantém a imagem em pé
+            runCatching {
+                MediaMetadataRetriever().run {
+                    setDataSource(c, uri)
+                    extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?.let { m.setOrientationHint(it) }
+                    release()
+                }
+            }
             val sv = m.addTrack(fv)
             var ss = -1
             var quadro = 0.0

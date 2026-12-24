@@ -32,6 +32,20 @@ class Medidor(private val taxa: Int) {
     private var conta = 0
     private var anterior = 0f
 
+    fun bloco(x: ShortArray, n: Int, canais: Int) {
+        var i = 0
+        while (i + canais <= n) {
+            // o primeiro canal basta: os microfones do celular ouvem a mesma jogada
+            som(x[i] / 32768f)
+            i += canais
+        }
+    }
+
+    fun bloco(x: FloatArray, n: Int, canais: Int) {
+        var i = 0
+        while (i + canais <= n) { som(x[i]); i += canais }
+    }
+
     fun som(x: Float) {
         val d = x - anterior
         anterior = x
@@ -162,8 +176,14 @@ class Sincronia(private val alvo: Ataques) {
     companion object {
         /* os dois mostram o mesmo momento em (tMs do primeiro, outroMs do segundo); procura sempre o mais curto no mais longo */
         fun acertar(p: Ataques, outro: Ataques): List<Achado> {
-            if (outro.a.size >= p.a.size) return Sincronia(outro).buscar(p)
-            return Sincronia(p).buscar(outro).map { Achado(it.outroMs, it.tMs, it.forca, it.claro) }.sortedBy { it.tMs }
+            val l = if (outro.a.size >= p.a.size) Sincronia(outro).buscar(p)
+            else Sincronia(p).buscar(outro).map { Achado(it.outroMs, it.tMs, it.forca, it.claro) }.sortedBy { it.tMs }
+            // o som varia conforme o lugar da jogada: usa a diferença do meio entre os 5 pontos vizinhos que concordam
+            return l.map { x ->
+                val d = l.filter { kotlin.math.abs((it.outroMs - it.tMs) - (x.outroMs - x.tMs)) < 120 }
+                    .sortedBy { kotlin.math.abs(it.tMs - x.tMs) }.take(5).map { it.outroMs - it.tMs }.sorted()
+                Achado(x.tMs, x.tMs + d[d.size / 2], x.forca, x.claro)
+            }
         }
 
         fun fft(re: DoubleArray, im: DoubleArray, inversa: Boolean) {

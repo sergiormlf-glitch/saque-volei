@@ -12,7 +12,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = (project.findProperty("codigoVersao") as String?)?.toIntOrNull() ?: 1
-        versionName = "2.3.0"
+        versionName = "2.3.1"
     }
 
     // chave própria guardada no GitHub (cache), para todas as versões terem a mesma assinatura
@@ -31,6 +31,8 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+            // sem isto o Android roda o app em modo de depuração, bem mais lento
+            isDebuggable = false
             if (chave != null) signingConfig = signingConfigs.getByName("saque")
         }
     }

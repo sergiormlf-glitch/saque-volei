@@ -30,6 +30,8 @@ object Som {
             var flut = false
             var med: Medidor? = null
             var inicio = 0L
+            var inteiros = ShortArray(0)
+            var reais = FloatArray(0)
             val info = MediaCodec.BufferInfo()
             var fimEntrada = false
             while (true) {
@@ -59,12 +61,17 @@ object Som {
                         b.position(info.offset)
                         b.limit(info.offset + info.size)
                         b.order(ByteOrder.nativeOrder())
+                        // copia o bloco de uma vez: ler número por número do buffer é muito mais lento
                         if (flut) {
-                            val x = b.asFloatBuffer()
-                            while (x.remaining() >= canais) { var v = 0f; repeat(canais) { v += x.get() }; m.som(v / canais) }
+                            val n = info.size / 4
+                            if (reais.size < n) reais = FloatArray(n)
+                            b.asFloatBuffer().get(reais, 0, n)
+                            m.bloco(reais, n, canais)
                         } else {
-                            val x = b.asShortBuffer()
-                            while (x.remaining() >= canais) { var v = 0f; repeat(canais) { v += x.get() }; m.som(v / canais / 32768f) }
+                            val n = info.size / 2
+                            if (inteiros.size < n) inteiros = ShortArray(n)
+                            b.asShortBuffer().get(inteiros, 0, n)
+                            m.bloco(inteiros, n, canais)
                         }
                     }
                     d.releaseOutputBuffer(s, false)

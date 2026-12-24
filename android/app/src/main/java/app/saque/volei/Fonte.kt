@@ -21,6 +21,8 @@ import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.DynamicRange
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
@@ -164,13 +166,15 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
             // o mais rápido que ainda cabe na sensibilidade do sensor, sem passar de ISO 3200 (granulado)
             val teto = minOf(faixa.upper, 3200)
             val div = if (luz / (1e9 / 240) <= teto) 240 else 120
-            val exp = 1_000_000_000L / div
+            // com muito sol, nem a menor sensibilidade basta: encurta mais, senão a imagem estoura
+            val exp = minOf(1_000_000_000L / div, (luz / faixa.lower).toLong())
             val novoIso = (luz / exp).toInt().coerceIn(faixa.lower, faixa.upper)
             op.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                 .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
                 .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, novoIso)
                 .setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / quadrosPedidos.coerceAtLeast(30))
-            texto = "Modo ginásio: obturador 1/$div, ISO $novoIso"
+            texto = "Modo ginásio: obturador 1/${Math.round(1e9 / exp)}, ISO $novoIso" +
+                if (luz / exp > faixa.upper) ". Está escuro: a imagem pode ficar escura; se ficar, use Automática." else ""
         } else {
             op.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
         }
@@ -198,16 +202,29 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
         val seletor = CameraSelector.Builder()
             .addCameraFilter { lista -> lista.filter { idDe(it) == id } }
             .build()
-        val caps = Recorder.getVideoCapabilities(info)
-        val qualidades = caps.getSupportedQualities(DynamicRange.SDR)
+        // a lista oficial do aparelho às vezes vem incompleta: se faltar a qualidade pedida, pergunta ao codificador de vídeo
+        var origem = Recorder.VIDEO_CAPABILITIES_SOURCE_CAMCORDER_PROFILE
+        var caps = Recorder.getVideoCapabilities(info)
+        var qualidades = caps.getSupportedQualities(DynamicRange.SDR)
+        val desejada = if (qualidade.startsWith("4k")) Quality.UHD else Quality.FHD
+        if (desejada !in qualidades) {
+            val c2 = Recorder.getVideoCapabilities(info, Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
+            val q2 = c2.getSupportedQualities(DynamicRange.SDR)
+            if (desejada in q2 || qualidades.isEmpty()) {
+                origem = Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES
+                caps = c2
+                qualidades = q2
+            }
+        }
         val tem1080 = qualidades.contains(Quality.FHD)
         val usar4k = qualidade.startsWith("4k") && qualidades.contains(Quality.UHD)
         val quer60 = qualidade.endsWith("60") && tem1080 && aceita60(info)
         em4k = usar4k
         fun gravador() = Recorder.Builder()
+            .setVideoCapabilitiesSource(origem)
             .setQualitySelector(
-                if (usar4k) QualitySelector.from(Quality.UHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
-                else QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD))
+                if (usar4k) QualitySelector.from(Quality.UHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.UHD))
+                else QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
             )
             .setTargetVideoEncodingBitRate(if (usar4k && quer60) 60_000_000 else if (usar4k) 40_000_000 else if (quer60) 20_000_000 else if (tem1080) 12_000_000 else 8_000_000)
             .build()
@@ -227,7 +244,10 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
                 if (fps > 0) construtor.setTargetFrameRate(Range(fps, fps))
                 if (est) construtor.setVideoStabilizationEnabled(true)
                 val vc = construtor.build()
-                val cp = Preview.Builder()
+                // a prévia no mesmo formato do vídeo (16:9): o que aparece na tela é o que fica gravado
+                val cp = Preview.Builder().setResolutionSelector(
+                    ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY).build()
+                )
                 Camera2Interop.Extender(cp).setSessionCaptureCallback(leitura)
                 val prev = cp.build()
                 prev.setSurfaceProvider(previa.surfaceProvider)

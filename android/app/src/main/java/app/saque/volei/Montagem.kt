@@ -23,6 +23,8 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import java.io.File
 
+private const val ESPERA_MS = 60_000L
+
 /* Junta os dois ângulos em um vídeo só. O som é sempre o do vídeo do jogo. */
 @OptIn(UnstableApi::class)
 class Montagem(
@@ -31,7 +33,9 @@ class Montagem(
     private val progresso: (Int) -> Unit, private val fim: (String?) -> Unit
 ) {
     private val relogio = Handler(Looper.getMainLooper())
-    private val t = Transformer.Builder(c).setVideoMimeType(MimeTypes.VIDEO_H264).addListener(object : Transformer.Listener {
+    private val t = Transformer.Builder(c).setVideoMimeType(MimeTypes.VIDEO_H264)
+        // celular simples com vídeo em 4K pode demorar a entregar os primeiros quadros
+        .setMaxDelayBetweenMuxerSamplesMs(ESPERA_MS).addListener(object : Transformer.Listener {
         override fun onCompleted(x: Composition, r: ExportResult) { relogio.removeCallbacksAndMessages(null); fim(null) }
         override fun onError(x: Composition, r: ExportResult, e: ExportException) { relogio.removeCallbacksAndMessages(null); fim(e.errorCodeName) }
     }).build()

@@ -24,18 +24,19 @@ class Evento(
     val desc: String,
     var corte: String = "",    // vídeo curto do lance (30 s antes + 3 s depois)
     var lenta: Boolean = false, // pediu também o vídeo em câmera lenta
-    var corteLento: String = ""
+    var corteLento: String = "",
+    var juntos: String = ""    // vídeo pronto com as duas imagens
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id).put("tipo", tipo).put("parte", parte).put("tVideo", tVideo)
         .put("hora", hora).put("placar", placar).put("set", set).put("desc", desc).put("corte", corte)
-        .put("lenta", lenta).put("corteLento", corteLento)
+        .put("lenta", lenta).put("corteLento", corteLento).put("juntos", juntos)
 
     companion object {
         fun de(o: JSONObject) = Evento(
             o.optLong("id"), o.optString("tipo"), o.optInt("parte"), o.optLong("tVideo"),
             o.optLong("hora"), o.optString("placar"), o.optInt("set", 1), o.optString("desc"),
-            o.optString("corte"), o.optBoolean("lenta"), o.optString("corteLento")
+            o.optString("corte"), o.optBoolean("lenta"), o.optString("corteLento"), o.optString("juntos")
         )
     }
 }
@@ -54,12 +55,16 @@ class Angulo(
     val uri: String, val nome: String, var ajuste: Long = 0L, var buscado: Boolean = false,
     val lance: Long = 0L,          // veio da câmera por Wi-Fi só para este lance
     val palpite: Ancora? = null,   // acerto pela hora, usado se o som não ajudar
-    val lenta: String = ""         // o mesmo lance em câmera lenta
+    val lenta: String = "",        // o mesmo lance em câmera lenta
+    var horaIni: Long = 0L,        // vídeo inteiro da câmera: quando começou, pelo relógio do celular
+    val dur: Long = 0L,
+    val arquivo: String = ""       // nome no cartão da câmera
 ) {
     fun json(): JSONObject = JSONObject().put("uri", uri).put("nome", nome).put("ajuste", ajuste).put("buscado", buscado)
-        .put("lance", lance).put("lenta", lenta).apply { palpite?.let { put("palpite", it.json()) } }
+        .put("lance", lance).put("lenta", lenta).put("horaIni", horaIni).put("dur", dur).put("arquivo", arquivo).apply { palpite?.let { put("palpite", it.json()) } }
     companion object {
-        fun de(o: JSONObject) = Angulo(o.optString("uri"), o.optString("nome"), o.optLong("ajuste"), o.optBoolean("buscado"), o.optLong("lance"), o.optJSONObject("palpite")?.let { Ancora.de(it) }, o.optString("lenta"))
+        fun de(o: JSONObject) = Angulo(o.optString("uri"), o.optString("nome"), o.optLong("ajuste"), o.optBoolean("buscado"), o.optLong("lance"), o.optJSONObject("palpite")?.let { Ancora.de(it) }, o.optString("lenta"),
+            o.optLong("horaIni"), o.optLong("dur"), o.optString("arquivo"))
     }
 }
 
@@ -75,14 +80,14 @@ class Ancora(val parte: Int, val angulo: String, val tMs: Long, val outroMs: Lon
  * Gravação feita numa câmera por Wi-Fi, ligada e parada por este celular. As horas são do relógio do celular.
  * antes e ate = nomes do último vídeo que já estava no cartão antes e depois dela.
  */
-class Externa(val inicio: Long, var fim: Long, val antes: String, var ate: String = "", var urls: List<String> = emptyList()) {
+class Externa(val inicio: Long, var fim: Long, val antes: String, var ate: String = "", var urls: List<String> = emptyList(), var completa: Boolean = false) {
     /* se o app fechou antes de parar a câmera, vale o fim do último vídeo do celular */
     fun termina(j: Jogo): Long = if (fim > 0) fim else j.partes.lastOrNull()?.let { it.inicio + it.dur } ?: inicio
 
-    fun json(): JSONObject = JSONObject().put("inicio", inicio).put("fim", fim).put("antes", antes).put("ate", ate).put("urls", JSONArray(urls))
+    fun json(): JSONObject = JSONObject().put("inicio", inicio).put("fim", fim).put("antes", antes).put("ate", ate).put("urls", JSONArray(urls)).put("completa", completa)
     companion object {
         fun de(o: JSONObject) = Externa(o.optLong("inicio"), o.optLong("fim"), o.optString("antes"), o.optString("ate"),
-            o.optJSONArray("urls")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList())
+            o.optJSONArray("urls")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(), o.optBoolean("completa"))
     }
 }
 
@@ -109,6 +114,7 @@ class Jogo(
     val angulos = mutableListOf<Angulo>()
     val ancoras = mutableListOf<Ancora>()
     val externas = mutableListOf<Externa>()
+    val edicoes = mutableListOf<Edicao>()
 
     /* o acerto pelo som mais próximo deste ponto (até 3 min); null = o outro ângulo não mostra este momento */
     fun ancora(parte: Int, t: Long): Ancora? = ancoras.filter { it.parte == parte }
@@ -158,6 +164,7 @@ class Jogo(
         o.put("partes", JSONArray().apply { partes.forEach { put(it.json()) } })
         o.put("angulos", JSONArray().apply { angulos.forEach { put(it.json()) } })
         o.put("externas", JSONArray().apply { externas.forEach { put(it.json()) } })
+        o.put("edicoes", JSONArray().apply { edicoes.forEach { put(it.json()) } })
         o.put("ancoras", JSONArray().apply { ancoras.forEach { put(it.json()) } })
         return o
     }
@@ -180,6 +187,7 @@ class Jogo(
             o.optJSONArray("angulos")?.let { a -> for (i in 0 until a.length()) j.angulos.add(Angulo.de(a.getJSONObject(i))) }
             o.optJSONArray("ancoras")?.let { a -> for (i in 0 until a.length()) j.ancoras.add(Ancora.de(a.getJSONObject(i))) }
             o.optJSONArray("externas")?.let { a -> for (i in 0 until a.length()) j.externas.add(Externa.de(a.getJSONObject(i))) }
+            o.optJSONArray("edicoes")?.let { a -> for (i in 0 until a.length()) j.edicoes.add(Edicao.de(a.getJSONObject(i))) }
             return j
         }
 
@@ -215,14 +223,17 @@ object Repo {
             for (e in j.eventos) antes[e.id]?.let { x ->
                 if (e.corte.isEmpty()) e.corte = x.corte
                 if (e.corteLento.isEmpty()) e.corteLento = x.corteLento
+                if (e.juntos.isEmpty()) e.juntos = x.juntos
                 e.lenta = e.lenta || x.lenta
             }
             for (x in j.externas) d.externas.find { it.inicio == x.inicio }?.let { v ->
                 if (x.urls.isEmpty()) x.urls = v.urls
                 if (x.ate.isEmpty()) x.ate = v.ate
+                x.completa = x.completa || v.completa
             }
             j.angulos.clear(); j.angulos.addAll(d.angulos)
             j.ancoras.clear(); j.ancoras.addAll(d.ancoras)
+            j.edicoes.clear(); j.edicoes.addAll(d.edicoes)
         }
         salvar(c, j)
     }

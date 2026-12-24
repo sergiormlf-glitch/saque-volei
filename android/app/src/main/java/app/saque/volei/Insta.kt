@@ -2,6 +2,7 @@ package app.saque.volei
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.media.MediaDataSource
@@ -15,16 +16,19 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Handler
 import android.os.Looper
 import android.os.PatternMatcher
+import android.provider.MediaStore
 import android.text.InputType
 import android.widget.EditText
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
 /*
@@ -282,13 +286,15 @@ object Insta {
     }
 
     const val SEM_PEDACOS = "A câmera não deixa ler só um pedaço do vídeo"
+    const val CANCELADO = "Parei de trazer o vídeo"
     private const val PASTA = "Movies/Saque/Insta360"
     private const val FOLGA = 8_000L   // a hora dos dois aparelhos não bate certinho: pega um pouco mais dos dois lados
 
     /* lances que a câmera filmou e que ainda não vieram para o celular */
     fun faltando(j: Jogo): List<Evento> = j.eventos.filter { e ->
         e.tipo == "lance" && j.partes.getOrNull(e.parte - 1)?.uri?.isNotEmpty() == true &&
-            j.externas.any { e.hora in it.inicio..(it.termina(j) + 2_000) } && j.angulos.none { it.lance == e.id }
+            j.externas.any { e.hora in it.inicio..(it.termina(j) + 2_000) } && j.angulos.none {
+                it.lance == e.id || (it.dur > 0 && e.hora in it.horaIni..(it.horaIni + it.dur)) }
     }.sortedBy { it.hora }
 
     /*
@@ -340,6 +346,131 @@ object Insta {
             } finally { abertas.forEach { largar(it) } }
         }
         return feitos
+    }
+
+    @Volatile var cancelar = false
+
+    /* o jogo todo que a câmera gravou, copiado para o celular. Devolve quantos arquivos trouxe */
+    fun trazerTudo(c: Context, id: String, progresso: (String) -> Unit): Int {
+        cancelar = false
+        val j = Repo.carregar(c, id) ?: return 0
+        var feitos = 0
+        progresso("Procurando os vídeos na câmera…")
+        // primeiro soma tudo, para avisar logo se não couber
+        val listas = j.externas.filter { !it.completa }.map { x ->
+            val urls = arquivosDe(x)
+            if (urls.isEmpty()) throw Falha("Não achei esta gravação no cartão da câmera")
+            if (urls.any { it.endsWith(".insv", true) })
+                throw Falha("A câmera gravou em 360. Exporte o vídeo no app da Insta360 e use Juntar outro ângulo. Da próxima vez, use o modo de uma lente só.")
+            x to urls
+        }
+        fun veio(u: String) = j.angulos.find { it.arquivo == nome(u) }
+        val tamanhos = listas.flatMap { it.second }.filter { veio(it) == null }.associateWith { tamanho(it) }
+        val total = tamanhos.values.sum()
+        val livre = (c.getExternalFilesDir(null) ?: c.filesDir).usableSpace
+        if (total > livre - 1_000_000_000L) throw Falha("O jogo inteiro tem ${gb(total)} e o celular só tem ${gb(livre)} livres. Libere espaço ou traga só os lances.")
+        var antes = 0L
+        val t0 = System.nanoTime()
+        for ((x, urls) in listas) {
+            var ini = x.inicio
+            val vieram = ArrayList<String>()
+            for ((k, u) in urls.withIndex()) {
+                val ja = veio(u)
+                if (ja != null) { ini = ja.horaIni + ja.dur; vieram += ja.uri; continue }
+                val base = antes
+                val nomeArq = j.nomeArquivo(0).substringBefore("_parte0").substringBefore("_cam") + "_insta_inteiro_" + nome(u).substringBeforeLast('.')
+                val uri = copiar(c, u, nomeArq) { feito ->
+                    val f = base + feito
+                    val seg = (System.nanoTime() - t0) / 1e9
+                    val falta = if (seg > 5 && f > 0) ((total - f) / (f / seg) / 60).toLong() + 1 else 0
+                    progresso("Trazendo o jogo inteiro: ${if (total > 0) f * 100 / total else 0}% de ${gb(total)}" + (if (falta > 0) " · falta uns $falta min" else ""))
+                }
+                antes += tamanhos[u] ?: 0L
+                val dur = Montagem.duracao(c, uri.toString())
+                if (dur <= 0) { runCatching { c.contentResolver.delete(uri, null, null) }; throw Falha("O vídeo veio, mas o celular não conseguiu ler") }
+                val hora = ini
+                Repo.mudar(c, id) { n -> n.angulos.add(Angulo(uri.toString(), "$nomeArq.mp4", horaIni = hora, dur = dur, arquivo = nome(u))) }
+                vieram += uri.toString()
+                ini += dur
+                feitos++
+            }
+            Repo.mudar(c, id) { n ->
+                n.externas.find { it.inicio == x.inicio }?.completa = true
+                // faltou o começo no cartão: conta de trás para a frente, a partir da hora em que a câmera parou
+                val parou = x.termina(n)
+                val meus = n.angulos.filter { it.uri in vieram }
+                if (meus.sumOf { it.dur } + 15_000 < parou - x.inicio) { val d = parou - meus.maxOf { it.horaIni + it.dur }; meus.forEach { it.horaIni += d } }
+            }
+        }
+        return feitos
+    }
+
+    private fun gb(b: Long) = if (b < 1_000_000_000) "${b / 1_000_000} MB" else "%.1f GB".format(java.util.Locale("pt", "BR"), b / 1e9)
+
+    private fun tamanho(url: String): Long {
+        val con = abrir(url)
+        try {
+            if (con.responseCode != 200) throw Falha("A câmera não entregou o vídeo (${con.responseCode})")
+            return con.contentLengthLong.coerceAtLeast(0)
+        } finally { con.disconnect() }
+    }
+
+    /* copia um arquivo para a galeria; se o Wi-Fi cair, continua de onde parou */
+    private fun copiar(c: Context, url: String, nome: String, andou: (Long) -> Unit): Uri {
+        val cr = c.contentResolver
+        val destino = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$nome.mp4")
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, PASTA)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }) ?: throw Falha("Não consegui criar o vídeo no celular")
+        try {
+            cr.openFileDescriptor(destino, "rw")!!.use { pfd ->
+                val o = FileOutputStream(pfd.fileDescriptor).channel
+                val b = ByteArray(1 shl 18)
+                var feito = 0L
+                var total = -1L
+                var falhas = 0
+                var avisado = 0L
+                while (total < 0 || feito < total) {
+                    var con: HttpURLConnection? = null
+                    try {
+                        con = abrir(url)
+                        con.readTimeout = 8_000
+                        if (feito > 0) con.setRequestProperty("Range", "bytes=$feito-")
+                        val cod = con.responseCode
+                        if (cod != 200 && cod != 206) throw Falha("A câmera não entregou o vídeo ($cod)")
+                        if (cod == 200) { feito = 0; o.truncate(0); total = con.contentLengthLong }   // sem pedaços: recomeça
+                        o.position(feito)
+                        val e = con.inputStream
+                        while (true) {
+                            if (cancelar) throw Falha(CANCELADO)
+                            val n = e.read(b)
+                            if (n < 0) break
+                            val bb = ByteBuffer.wrap(b, 0, n)
+                            while (bb.hasRemaining()) o.write(bb)
+                            feito += n
+                            falhas = 0
+                            if (feito - avisado > 4_000_000 || feito < avisado) { avisado = feito; andou(feito) }
+                        }
+                        if (total < 0) total = feito   // a câmera não disse o tamanho
+                        if (feito < total) throw IOException("a conexão caiu")
+                    } catch (e: Falha) {
+                        throw e
+                    } catch (e: IOException) {
+                        if (cancelar) throw Falha(CANCELADO)
+                        if (++falhas > 6) throw Falha("A conexão com a câmera caiu. Chegue perto dela e tente de novo.")
+                        Thread.sleep(500L * falhas)
+                    } finally { con?.disconnect() }
+                }
+                andou(feito)
+            }
+        } catch (e: Exception) {
+            runCatching { cr.delete(destino, null, null) }
+            throw e
+        }
+        cr.update(destino, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        return destino
     }
 
     private fun duracao(l: MediaDataSource): Long {

@@ -92,6 +92,14 @@ object Som {
         c.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull() ?: "Outro ângulo"
 
+    /* vídeo inteiro da câmera sem som que ajude: um acerto a cada minuto, pela hora em que ele começou */
+    fun pelaHora(j: Jogo, a: Angulo): List<Ancora> = j.partes.flatMapIndexed { i, p ->
+        (0L..p.dur step 60_000L).mapNotNull { t ->
+            val o = p.inicio + t - a.horaIni
+            if (p.uri.isNotEmpty() && o in 0..a.dur) Ancora(i + 1, a.uri, t, o, true) else null
+        }
+    }
+
     private val trava = Object()
 
     /* acerta pelo som os ângulos que ainda não foram procurados; um jogo de cada vez, por causa da memória */
@@ -119,6 +127,7 @@ object Som {
                 if (a.uri in uris) a.buscado = true
                 // o som não ajudou: usa a hora em que as duas gravações começaram
                 if (a.uri in uris && a.palpite != null && n.ancoras.none { it.angulo == a.uri }) n.ancoras += a.palpite
+                if (a.uri in uris && a.dur > 0 && n.ancoras.none { it.angulo == a.uri }) n.ancoras += pelaHora(n, a)
             }
         }
     }

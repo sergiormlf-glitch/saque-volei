@@ -29,6 +29,7 @@ class JogoActivity : AppCompatActivity() {
         montar()
         gerarCortes()
         acertarAngulos()
+        if (savedInstanceState == null && intent.getBooleanExtra("trazer", false) && j.externas.any { !it.completa }) perguntarTrazer()
     }
 
     /* cria os vídeos curtos dos lances (30 s antes + 3 s depois), um por um, em segundo plano */
@@ -93,7 +94,7 @@ class JogoActivity : AppCompatActivity() {
             if (p.erro.isNotEmpty()) c.addView(texto(if (p.uri.isEmpty()) "Não foi salva: ${p.erro}" else "Salva, com aviso: ${p.erro}", 12f, Cor.ALERTA))
             if (p.uri.isNotEmpty()) {
                 c.setOnClickListener { abrirVideo(p, null) }
-                if (j.angulos.isNotEmpty()) c.addView(botao("Ver os 2 ângulos", Cor.AZUL, tam = 15f) { abrirDuplo(i + 1, 0, p.dur) }, lp(WRAP, WRAP).margem(this, cima = 8))
+                if (j.angulos.isNotEmpty()) c.addView(botao("Editar as 2 imagens", Cor.AZUL, tam = 15f) { abrirDuplo(i + 1, 0, p.dur) }, lp(WRAP, WRAP).margem(this, cima = 8))
             }
             col.addView(c, lp().margem(this, baixo = 8))
         }
@@ -123,8 +124,14 @@ class JogoActivity : AppCompatActivity() {
                     e.corteLento.isNotEmpty() -> bt("▶ Câmera lenta", Cor.REDE, Cor.QUADRA) { abrirUri(Uri.parse(e.corteLento)) }
                     !e.lenta -> bt("Criar lenta", Cor.LINHA, Cor.REDE) { criarLenta(e) }
                 }
-                if (j.angulos.isNotEmpty()) bt("2 ângulos", Cor.AZUL, Cor.REDE) { abrirDuplo(e.parte, e.tVideo - PRE, e.tVideo + POS) }
                 c.addView(bs, lp().margem(this, cima = 8))
+                if (j.angulos.isNotEmpty()) {
+                    val bd = horizontal()
+                    fun bt3(t: String, cor: Int, ct: Int, acao: () -> Unit) = bd.addView(botao(t, cor, ct, 15f, acao).apply { setPadding(dp(4), dp(8), dp(4), dp(8)) }, lp(0, dp(48), 1f).margem(this, esq = 3, dir = 3))
+                    bt3("Editar as 2 imagens", Cor.AZUL, Cor.REDE) { j.trechoDo(e).let { (x, y) -> abrirDuplo(e.parte, x, y, e.id) } }
+                    if (e.juntos.isNotEmpty()) bt3("▶ As 2 juntas", Cor.OK, Cor.NOITE) { abrirUri(Uri.parse(e.juntos)) }
+                    c.addView(bd, lp().margem(this, cima = 6))
+                }
                 j.angulos.find { it.lance == e.id }?.let { a ->
                     val bi = horizontal()
                     fun bt2(t: String, u: String) = bi.addView(botao(t, Cor.LINHA, Cor.REDE, 15f) { abrirUri(Uri.parse(u)) }.apply { setPadding(dp(4), dp(8), dp(4), dp(8)) }, lp(0, dp(48), 1f).margem(this, esq = 3, dir = 3))
@@ -167,13 +174,13 @@ class JogoActivity : AppCompatActivity() {
             background = fundo(Cor.QUADRA, dp(18).toFloat(), dp(1), Cor.LINHA)
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        c.addView(texto("Dois ângulos", 22f, Cor.REDE, cond = true))
+        c.addView(texto("As duas imagens", 22f, Cor.REDE, cond = true))
         if (j.angulos.isEmpty()) c.addView(texto("Junte a este jogo os vídeos do outro celular ou câmera. O app acerta os dois pelo som.", 14f, Cor.MUDO))
         for (a in j.angulos) {
             val l = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
             val achou = j.ancoras.any { it.angulo == a.uri }
             val pelaHora = j.ancoras.any { it.angulo == a.uri && it.pelaHora }
-            val estado = if (pelaHora) "Acertado pela hora: confira em 2 ângulos" else if (achou) "✓ Acertado pelo som" else if (a.ajuste != 0L) "✓ Acertado à mão" else if (a.buscado) "Não reconheci o som: acerte à mão em Ver os 2 ângulos" else "Esperando para acertar"
+            val estado = if (pelaHora) "Acertado pela hora: confira em Editar as 2 imagens" else if (achou) "✓ Acertado pelo som" else if (a.ajuste != 0L) "✓ Acertado à mão" else if (a.buscado) "Não reconheci o som: acerte à mão em Editar as 2 imagens" else "Esperando para acertar"
             val t = vertical()
             t.addView(texto(a.nome, 14f, Cor.REDE, negrito = true))
             t.addView(texto(estado, 13f, if ((achou && !pelaHora) || a.ajuste != 0L) Cor.OK else Cor.ALERTA))
@@ -186,7 +193,10 @@ class JogoActivity : AppCompatActivity() {
         tv.some(!acertando && !trazendo)
         c.addView(tv, lp().margem(this, cima = 8))
         val daCamera = Insta.faltando(j).size
-        if (daCamera > 0) c.addView(botao(if (trazendo) "Trazendo…" else if (daCamera == 1) "Trazer 1 lance da Insta360" else "Trazer $daCamera lances da Insta360", Cor.DESTAQUE, Cor.NOITE, 17f) { trazerDaInsta() },
+        if (trazendo) c.addView(botao("Parar de trazer", Cor.LINHA, Cor.REDE, 16f) { Insta.cancelar = true; aviso("Parando…") }, lp(MATCH, dp(48)).margem(this, cima = 10))
+        else if (daCamera > 0 || j.externas.any { !it.completa }) c.addView(botao("Trazer da Insta360", Cor.DESTAQUE, Cor.NOITE, 17f) { perguntarTrazer() }, lp(MATCH, dp(50)).margem(this, cima = 10))
+        val montar = j.paraMontar().size
+        if (montar > 0 && !trazendo && !acertando) c.addView(botao(if (montar == 1) "Montar 1 lance com as 2 imagens" else "Montar $montar lances com as 2 imagens", Cor.OK, Cor.NOITE, 17f) { perguntarMontar() },
             lp(MATCH, dp(50)).margem(this, cima = 10))
         c.addView(botao(if (j.angulos.isEmpty()) "Juntar outro ângulo" else "Juntar mais vídeos", if (j.angulos.isEmpty()) Cor.DESTAQUE else Cor.LINHA, if (j.angulos.isEmpty()) Cor.NOITE else Cor.REDE, 17f) {
             escolherVideos.launch(arrayOf("video/*"))
@@ -196,8 +206,19 @@ class JogoActivity : AppCompatActivity() {
 
     private var trazendo = false
 
-    /* copia da câmera, pelo Wi-Fi dela, só os trechos dos lances */
-    private fun trazerDaInsta() {
+    /* depois de Finalizar, ou pelo botão: o que trazer da câmera */
+    private fun perguntarTrazer() {
+        if (trazendo) return
+        val n = Insta.faltando(j).size
+        val op = ArrayList<Pair<String, () -> Unit>>()
+        if (n > 0) op += (if (n == 1) "Só o lance (mais rápido)" else "Só os $n lances (mais rápido)") to { trazerDaInsta(false) }
+        if (j.externas.any { !it.completa }) op += "O jogo inteiro (demora e ocupa espaço)" to { trazerDaInsta(true) }
+        op += "Agora não" to {}
+        AlertDialog.Builder(this).setTitle("Trazer o vídeo da Insta360?").setItems(op.map { it.first }.toTypedArray()) { _, i -> op[i].second() }.show()
+    }
+
+    /* copia da câmera, pelo Wi-Fi dela, os trechos dos lances ou o jogo inteiro */
+    private fun trazerDaInsta(tudo: Boolean) {
         if (trazendo) return
         conectarInsta { ok ->
             if (!ok || trazendo) return@conectarInsta
@@ -206,21 +227,89 @@ class JogoActivity : AppCompatActivity() {
             montar()
             val id = j.id
             Insta.pedir({
-                Insta.trazer(applicationContext, id) { t -> runOnUiThread { estadoAngulo?.apply { text = t; some(false) } } }
+                val diz = { t: String -> runOnUiThread { estadoAngulo?.apply { text = t; some(false) } } }
+                if (tudo) Insta.trazerTudo(applicationContext, id, diz) else Insta.trazer(applicationContext, id, diz)
             }) { r ->
                 trazendo = false
                 if (isFinishing || isDestroyed) return@pedir
                 window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 Repo.carregar(this, id)?.let { j = it }
                 montar()
-                r.onSuccess { aviso(if (it == 1) "Trouxe 1 lance da câmera" else "Trouxe $it lances da câmera") }
+                r.onSuccess { oferecerMontar = true; aviso(if (tudo) "Trouxe o jogo inteiro da câmera" else if (it == 1) "Trouxe 1 lance da câmera" else "Trouxe $it lances da câmera") }
                     .onFailure { e ->
+                        if (e.message == Insta.CANCELADO) { aviso(Insta.CANCELADO); return@onFailure }
                         AlertDialog.Builder(this).setTitle("Não trouxe tudo da câmera").setMessage(if (e is Insta.Falha) e.message else "A conexão com a câmera falhou. Chegue perto dela e tente de novo.")
                             .setPositiveButton("Entendi", null).show()
                     }
                 acertarAngulos()
+                if (!acertando) terminouAcerto()
             }
         }
+    }
+
+    /* ---------- montar os vídeos com as duas imagens ---------- */
+
+    private var oferecerMontar = false
+    private var montagem: Montagem? = null
+    private var pararMontagem = false
+
+    private fun terminouAcerto() {
+        if (!oferecerMontar) return
+        oferecerMontar = false
+        if (j.paraMontar().isNotEmpty()) perguntarMontar()
+    }
+
+    private fun perguntarMontar() {
+        val n = j.paraMontar().size
+        if (n == 0 || montagem != null) return
+        val nomes = arrayOf("Lado a lado", "Celular grande, Insta360 no canto", "Só a Insta360, com o som do celular", "Agora não")
+        val modos = intArrayOf(VER_LADO, VER_CANTO, VER_OUTRO)
+        AlertDialog.Builder(this).setTitle(if (n == 1) "Montar o lance com as 2 imagens?" else "Montar os $n lances com as 2 imagens?")
+            .setItems(nomes) { _, i -> if (i < modos.size) montarLances(modos[i]) }.show()
+    }
+
+    /* um por um; o lance que já foi editado sai do jeito que foi editado */
+    private fun montarLances(modo: Int) {
+        val lista = j.paraMontar()
+        pararMontagem = false
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val d = AlertDialog.Builder(this).setTitle("Montando os vídeos").setMessage("Começando…").setCancelable(false)
+            .setNegativeButton("Parar") { _, _ -> pararMontagem = true; montagem?.cancelar(); montagem = null; fimMontagem(null, 0, 0) }.show()
+        val todos = j.eventos.filter { it.tipo == "lance" }.sortedBy { it.hora }
+        val app = applicationContext
+        val tmp = java.io.File(cacheDir, "juntos.mp4")
+        var feitos = 0
+        fun proximo(k: Int) {
+            if (pararMontagem || isDestroyed) return
+            val e = lista.getOrNull(k) ?: return fimMontagem(d, feitos, lista.size)
+            val pl = j.planejar(e, modo) { Montagem.duracao(app, it) } ?: return proximo(k + 1)
+            d.setMessage("Lance ${k + 1} de ${lista.size}: 0%")
+            montagem = Montagem(app, pl, tmp, { d.setMessage("Lance ${k + 1} de ${lista.size}: $it%") }) { erro ->
+                montagem = null
+                if (erro != null) { tmp.delete(); proximo(k + 1); return@Montagem }
+                Thread {
+                    val u = runCatching { Montagem.paraGaleria(app, tmp, j.nomeArquivo(0).substringBefore("_parte0") + "_juntos_lance%02d".format(todos.indexOfFirst { it.id == e.id } + 1)) }.getOrNull()
+                    tmp.delete()
+                    if (u != null) { feitos++; Repo.mudar(app, j.id) { n -> n.eventos.find { it.id == e.id }?.juntos = u.toString() } }
+                    runOnUiThread { proximo(k + 1) }
+                }.start()
+            }.also { it.comecar() }
+        }
+        proximo(0)
+    }
+
+    private fun fimMontagem(d: AlertDialog?, feitos: Int, total: Int) {
+        d?.dismiss()
+        if (isFinishing || isDestroyed) return
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Repo.carregar(this, j.id)?.let { j = it }
+        montar()
+        if (d != null) aviso(if (feitos == total) "Vídeos prontos em Movies/Saque/Dois angulos" else "Montei $feitos de $total. Abra Editar as 2 imagens para ver os que faltam")
+    }
+
+    override fun onDestroy() {
+        montagem?.cancelar()
+        super.onDestroy()
     }
 
     private fun acertarAngulos() {
@@ -237,7 +326,7 @@ class JogoActivity : AppCompatActivity() {
                 if (r != null) j = r
                 montar()
                 if (r == null) aviso("Não consegui acertar os vídeos agora")
-                else acertarAngulos()   // chegou mais algum enquanto isso?
+                else { acertarAngulos(); if (!acertando) terminouAcerto() }   // chegou mais algum enquanto isso?
             }
         }.start()
     }
@@ -250,8 +339,8 @@ class JogoActivity : AppCompatActivity() {
             }.setNegativeButton("Voltar", null).show()
     }
 
-    private fun abrirDuplo(parte: Int, ini: Long, fim: Long) {
-        startActivity(Intent(this, DuploActivity::class.java).putExtra("id", j.id).putExtra("parte", parte).putExtra("ini", ini).putExtra("fim", fim))
+    private fun abrirDuplo(parte: Int, ini: Long, fim: Long, lance: Long = 0L) {
+        startActivity(Intent(this, DuploActivity::class.java).putExtra("id", j.id).putExtra("parte", parte).putExtra("ini", ini).putExtra("fim", fim).putExtra("lance", lance))
     }
 
     private fun enviarVideos() {

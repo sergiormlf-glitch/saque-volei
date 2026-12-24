@@ -1,18 +1,18 @@
 package app.saque.volei
 
-import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.view.Gravity
 import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.annotation.OptIn
@@ -26,10 +26,17 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import org.json.JSONObject
 import java.io.File
 import kotlin.math.abs
 
-/* Os dois ângulos do mesmo momento, juntos na tela: lado a lado ou um pequeno no canto */
+/* celular, outra câmera, lado a lado, no canto: a mesma cor no botão e na linha do tempo */
+private val CORES_MODO = intArrayOf(Cor.AZUL, Cor.DESTAQUE, Cor.OK, Cor.MUDO)
+
+/*
+ * As duas imagens do mesmo momento, juntas, e a edição que vale para as duas:
+ * escolher qual aparece em cada parte, câmera lenta, começo e fim.
+ */
 @OptIn(UnstableApi::class)
 class DuploActivity : AppCompatActivity() {
     private lateinit var j: Jogo
@@ -45,12 +52,14 @@ class DuploActivity : AppCompatActivity() {
     private lateinit var tvTempo: TextView
     private lateinit var tvEstado: TextView
     private lateinit var btTocar: TextView
-    private lateinit var btAcerto: TextView
     private var anguloAtual = ""
     private var diferenca = 0L   // outro = tempo da parte + diferenca
-    private var ladoALado = true
-    private var trocado = false
-    private var velocidade = 1f
+    private lateinit var ed: Edicao
+    private lateinit var faixa: Faixa
+    private val botoesModo = ArrayList<TextView>()
+    private lateinit var btLento: TextView
+    private val passado = ArrayList<String>()   // para o Desfazer
+    private var naTela = -1                      // imagem que está sendo mostrada agora
     private var ultimoAcerto = 0L
     private var saida: Montagem? = null
     private val relogio = Handler(Looper.getMainLooper())
@@ -64,6 +73,7 @@ class DuploActivity : AppCompatActivity() {
         j = jogo
         ini = intent.getLongExtra("ini", 0L).coerceAtLeast(0)
         fim = intent.getLongExtra("fim", p.dur).coerceAtMost(p.dur.coerceAtLeast(1000))
+        ed = j.edicao(parte, ini, fim) ?: Edicao(parte, ini, fim)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -78,7 +88,7 @@ class DuploActivity : AppCompatActivity() {
         a.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(tocando: Boolean) { btTocar.text = if (tocando) "❚❚" else "▶" }
         })
-        irPara(ini)
+        irPara(ed.de)
         a.play()
     }
 
@@ -96,7 +106,9 @@ class DuploActivity : AppCompatActivity() {
         tvEstado = texto("", 13f, Cor.ALERTA, negrito = true).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(2), dp(8), dp(2)) }
         col.addView(tvEstado)
         val l1 = horizontal().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), 0, dp(12), 0) }
-        btTocar = botao("▶", Cor.DESTAQUE, Cor.NOITE, 18f) { if (a.isPlaying) a.pause() else { if (a.currentPosition >= fim - 100) irPara(ini); a.play() } }
+        btTocar = botao("▶", Cor.DESTAQUE, Cor.NOITE, 18f) {
+            if (a.isPlaying) a.pause() else { if (a.currentPosition >= ed.ate - 100 || a.currentPosition < ed.de) irPara(ed.de); a.play() }
+        }
         l1.addView(btTocar, lp(dp(64), dp(44)))
         barra = SeekBar(this).apply {
             max = 1000
@@ -110,23 +122,88 @@ class DuploActivity : AppCompatActivity() {
         tvTempo = texto("", 14f, Cor.REDE, negrito = true)
         l1.addView(tvTempo)
         col.addView(l1)
-        val l2 = horizontal().apply { setPadding(dp(12), dp(6), dp(12), dp(10)) }
-        fun mais(t: String, cor: Int = Cor.QUADRA, ct: Int = Cor.REDE, acao: () -> Unit) =
-            botao(t, cor, ct, 15f, acao).also { it.setPadding(dp(4), dp(8), dp(4), dp(8)); l2.addView(it, lp(0, dp(44), 1f).margem(this, esq = 3, dir = 3)) }
-        mais("Trocar") { trocado = !trocado; arrumar() }
-        var btModo: TextView? = null
-        btModo = mais("No canto") { ladoALado = !ladoALado; btModo?.text = if (ladoALado) "No canto" else "Lado a lado"; arrumar() }
-        var btVel: TextView? = null
-        btVel = mais("Lento ½") {
-            velocidade = if (velocidade == 1f) 0.5f else 1f
-            btVel?.text = if (velocidade == 1f) "Lento ½" else "Normal"
-            a.setPlaybackSpeed(velocidade); b.setPlaybackSpeed(velocidade)
-        }
-        btAcerto = mais("Ajustar") { ajustar() }
-        mais("Salvar", Cor.DESTAQUE, Cor.NOITE) { salvar() }
-        col.addView(l2)
+        faixa = Faixa()
+        col.addView(faixa, lp(MATCH, dp(12)).margem(this, esq = 92, dir = 92, cima = 2))
+        fun fila(baixo: Int) = horizontal().apply { setPadding(dp(12), dp(6), dp(12), dp(baixo)); col.addView(this) }
+        fun mais(l: LinearLayout, t: String, cor: Int = Cor.QUADRA, ct: Int = Cor.REDE, acao: () -> Unit) =
+            botao(t, cor, ct, 14f, acao).also { it.setPadding(dp(2), dp(6), dp(2), dp(6)); it.maxLines = 1; l.addView(it, lp(0, dp(42), 1f).margem(this, esq = 3, dir = 3)) }
+        // cada toque vale daqui para a frente, com o vídeo tocando ou parado
+        val l2 = fila(0)
+        for ((m, t) in listOf(VER_CELULAR to "Celular", VER_OUTRO to nomeOutro(), VER_LADO to "Lado a lado", VER_CANTO to "No canto"))
+            botoesModo += mais(l2, t) { mudar { ed.marcar(a.currentPosition, modo = m) } }
+        btLento = mais(l2, "Lento") { mudar { ed.marcar(a.currentPosition, lento = !ed.em(a.currentPosition).lento) } }
+        val l3 = fila(8)
+        mais(l3, "Começa aqui") { mudar { if (!ed.comecar(a.currentPosition)) aviso("O começo precisa ficar antes do fim") } }
+        mais(l3, "Termina aqui") { mudar { if (!ed.terminar(a.currentPosition)) aviso("O fim precisa ficar depois do começo") } }
+        mais(l3, "Trocar") { mudar { ed.trocado = !ed.trocado } }
+        mais(l3, "Desfazer") { desfazer() }
+        mais(l3, "Ajustar") { ajustar() }
+        mais(l3, "Salvar", Cor.DESTAQUE, Cor.NOITE) { salvar() }
         raiz.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(raiz)
+    }
+
+    private fun nomeOutro() = if (j.angulos.any { it.lance != 0L || it.dur > 0 }) "Insta360" else "Outra câmera"
+
+    /* toda edição passa por aqui: guarda no jogo e lembra como estava antes */
+    private fun mudar(f: () -> Unit) {
+        val antes = ed.json().toString()
+        f()
+        if (ed.json().toString() == antes) return
+        passado += antes
+        guardar()
+    }
+
+    private fun desfazer() {
+        val x = passado.removeLastOrNull() ?: run { aviso("Nada para desfazer"); return }
+        ed = Edicao.de(JSONObject(x))
+        guardar()
+    }
+
+    private fun guardar() {
+        val nova = Edicao.de(ed.json())
+        Repo.mudar(this, j.id) { n ->
+            n.edicoes.removeAll { it.parte == nova.parte && it.ini == nova.ini && it.fim == nova.fim }
+            n.edicoes += nova
+        }
+        naTela = -1
+        mostrar(a.currentPosition)
+        faixa.invalidate()
+    }
+
+    /* põe na tela a imagem que a edição pede neste instante */
+    private fun mostrar(t: Long) {
+        val m = ed.em(t)
+        val chave = m.modo * 4 + (if (m.lento) 2 else 0) + (if (ed.trocado) 1 else 0)
+        if (chave == naTela) return
+        naTela = chave
+        arrumar()
+        botoesModo.forEachIndexed { i, b -> pintar(b, i == m.modo, CORES_MODO[i]) }
+        pintar(btLento, m.lento, Cor.REDE)
+        val v = if (m.lento) 0.5f else 1f
+        a.setPlaybackSpeed(v)
+        b.setPlaybackSpeed(v)
+    }
+
+    private fun pintar(b: TextView, aceso: Boolean, cor: Int) {
+        b.background = fundo(if (aceso) cor else Cor.QUADRA, dp(14).toFloat())
+        b.setTextColor(if (aceso && cor != Cor.AZUL) Cor.NOITE else Cor.REDE)
+    }
+
+    /* a linha do tempo da edição: uma cor para cada imagem, risco branco na câmera lenta, escuro no que foi cortado */
+    private inner class Faixa : View(this) {
+        private val p = Paint()
+        override fun onDraw(c: Canvas) {
+            if (fim <= ini) return
+            fun x(t: Long) = (t - ini).toFloat() / (fim - ini) * width
+            p.color = Cor.LINHA
+            c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p)
+            for (k in ed.pedacos()) {
+                p.color = CORES_MODO[k.modo]
+                c.drawRect(x(k.de), 0f, x(k.ate) - dp(1), height.toFloat(), p)
+                if (k.lento) { p.color = Cor.REDE; c.drawRect(x(k.de), height * 0.35f, x(k.ate) - dp(1), height * 0.65f, p) }
+            }
+        }
     }
 
     /* um vídeo dentro de uma moldura 16:9, sem esticar a imagem */
@@ -153,16 +230,26 @@ class DuploActivity : AppCompatActivity() {
         val w = palco.width
         val h = palco.height
         if (w == 0) return
-        val um = if (trocado) vistaB else vistaA
-        val dois = if (trocado) vistaA else vistaB
-        if (ladoALado) {
-            um.layoutParams = FrameLayout.LayoutParams(w / 2 - dp(2), h, Gravity.START)
-            dois.layoutParams = FrameLayout.LayoutParams(w / 2 - dp(2), h, Gravity.END)
-        } else {
-            um.layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
-            dois.layoutParams = FrameLayout.LayoutParams(w * 3 / 10, w * 3 / 10 * 9 / 16, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(12), dp(12), 0) }
+        val um = if (ed.trocado) vistaB else vistaA
+        val dois = if (ed.trocado) vistaA else vistaB
+        when (ed.em(a.currentPosition).modo) {
+            VER_LADO -> {
+                um.layoutParams = FrameLayout.LayoutParams(w / 2 - dp(2), h, Gravity.START)
+                dois.layoutParams = FrameLayout.LayoutParams(w / 2 - dp(2), h, Gravity.END)
+                dois.bringToFront()
+            }
+            VER_CANTO -> {
+                um.layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+                dois.layoutParams = FrameLayout.LayoutParams(w * 3 / 10, w * 3 / 10 * 9 / 16, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(12), dp(12), 0) }
+                dois.bringToFront()
+            }
+            else -> {
+                // as duas continuam tocando: a que não aparece fica atrás
+                vistaA.layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+                vistaB.layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+                (if (ed.em(a.currentPosition).modo == VER_OUTRO) vistaB else vistaA).bringToFront()
+            }
         }
-        dois.bringToFront()
         palco.requestLayout()
     }
 
@@ -194,7 +281,8 @@ class DuploActivity : AppCompatActivity() {
     private val tique = object : Runnable {
         override fun run() {
             val t = a.currentPosition
-            if (a.isPlaying && t >= fim) a.pause()
+            if (a.isPlaying && t >= ed.ate) a.pause()
+            mostrar(t)
             // ao pausar, põe os dois exatamente no mesmo instante: é quando se compara o lance quadro a quadro
             if (tocava && !a.playWhenReady) irPara(t)
             tocava = a.playWhenReady
@@ -212,7 +300,7 @@ class DuploActivity : AppCompatActivity() {
                 val erro = b.currentPosition - alvo
                 if (abs(erro) > 400 && agora - ultimoAcerto > 1500) { b.seekTo(alvo); ultimoAcerto = agora }
                 else if (tocar) {
-                    val v = velocidade * (if (abs(erro) < 20) 1f else if (erro > 0) 0.94f else 1.06f)
+                    val v = (if (ed.em(t).lento) 0.5f else 1f) * (if (abs(erro) < 20) 1f else if (erro > 0) 0.94f else 1.06f)
                     if (abs(b.playbackParameters.speed - v) > 0.001f) b.setPlaybackSpeed(v)
                 }
             }
@@ -243,7 +331,11 @@ class DuploActivity : AppCompatActivity() {
         for (ms in passos) l.addView(botao((if (ms > 0) "+" else "−") + (if (abs(ms) >= 1000) "${abs(ms) / 1000}s" else "0,${if (abs(ms) == 100L) "1" else "03"}"), Cor.QUADRA, tam = 14f) {
             val ang = j.angulos.find { it.uri == anguloAtual } ?: return@botao
             ang.ajuste += ms
-            Repo.mudar(this, j.id) { n -> n.angulos.find { it.uri == ang.uri }?.ajuste = ang.ajuste }
+            Repo.mudar(this, j.id) { n -> 
+                n.angulos.find { it.uri == ang.uri }?.ajuste = ang.ajuste
+                // os vídeos montados com o acerto antigo precisam ser montados de novo
+                n.eventos.forEach { e -> if (e.juntos.isNotEmpty() && n.ancora(e.parte, e.tVideo)?.angulo == ang.uri) e.juntos = "" }
+            }
             irPara(a.currentPosition)
         }.also { it.setPadding(0, dp(8), 0, dp(8)) }, lp(0, dp(48), 1f).margem(this, todas = 2))
         linhas.addView(l)
@@ -258,22 +350,29 @@ class DuploActivity : AppCompatActivity() {
         if (saida != null) { aviso("Já estou salvando um vídeo"); return }
         a.pause()
         val centro = a.currentPosition
-        // trecho longo (a parte inteira): salva 30 s em volta de onde parou
-        val de = if (fim - ini > 90_000) (centro - 15_000).coerceAtLeast(ini) else ini
-        val ate = if (fim - ini > 90_000) (de + 30_000).coerceAtMost(fim) else fim
-        escolher((de + ate) / 2)
-        if (de + diferenca < 0) { aviso("O outro ângulo ainda não tinha começado neste trecho"); return }
-        if (b.duration > 0 && ate + diferenca > b.duration) { aviso("O outro ângulo termina antes deste trecho"); return }
-        val primeiro = Uri.parse(j.partes[parte - 1].uri) to de
-        val segundo = Uri.parse(anguloAtual) to de + diferenca
+        // parte inteira sem edição: salva 30 s em volta de onde parou
+        val x = if (ed.ate - ed.de > 90_000 && !ed.mexida) Edicao(parte, ini, fim).apply {
+            marcar(ini, modo = ed.em(centro).modo)
+            de = (centro - 15_000).coerceAtLeast(ini)
+            ate = (de + 30_000).coerceAtMost(fim)
+            trocado = ed.trocado
+        } else ed
+        escolher((x.de + x.ate) / 2)
+        val dura = Montagem.duracao(this, anguloAtual)
+        val ps = x.pedacos(-diferenca, if (dura > 0) dura - diferenca else Long.MAX_VALUE)
+        if (ps.sumOf { it.dura } < 1_000) { aviso("As duas câmeras não filmaram este trecho juntas"); return }
+        if (ps.first().de > x.de + 500 || ps.last().ate < x.ate - 500) aviso("Salvando só a parte que as duas câmeras filmaram")
+        val plano = Plano(j.partes[parte - 1].uri, anguloAtual, diferenca, ps, x.trocado)
+        val lance = intent.getLongExtra("lance", 0L)
         val tmp = File(cacheDir, "duplo.mp4")
-        val d = AlertDialog.Builder(this).setTitle("Salvando os dois ângulos").setMessage("0%").setCancelable(false)
+        val d = AlertDialog.Builder(this).setTitle("Montando o vídeo").setMessage("0%").setCancelable(false)
             .setNegativeButton("Cancelar") { _, _ -> saida?.cancelar(); saida = null }.show()
-        saida = Montagem(this, primeiro, segundo, ate - de, ladoALado, trocado, tmp, { d.setMessage("$it%") }) { erro ->
+        saida = Montagem(this, plano, tmp, { d.setMessage("$it%") }) { erro ->
             saida = null
             if (erro != null) { d.dismiss(); tmp.delete(); mostrarErro(erro); return@Montagem }
             Thread {
-                val u = runCatching { paraGaleria(tmp) }.getOrNull()
+                val u = runCatching { Montagem.paraGaleria(this, tmp, j.nomeArquivo(parte) + "_2angulos_" + System.currentTimeMillis() % 1_000_000) }.getOrNull()
+                if (u != null && lance != 0L) Repo.mudar(applicationContext, j.id) { n -> n.eventos.find { it.id == lance }?.juntos = u.toString() }
                 tmp.delete()
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
@@ -286,24 +385,6 @@ class DuploActivity : AppCompatActivity() {
 
     private fun mostrarErro(e: String) {
         AlertDialog.Builder(this).setTitle("Não consegui salvar").setMessage("Os vídeos originais continuam iguais.\n\nMotivo: $e").setPositiveButton("Entendi", null).show()
-    }
-
-    private fun paraGaleria(f: File): Uri? {
-        val cv = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, j.nomeArquivo(parte) + "_2angulos_" + System.currentTimeMillis() % 1_000_000 + ".mp4")
-            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Saque/Dois angulos")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val u = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv) ?: return null
-        try {
-            contentResolver.openOutputStream(u)!!.use { o -> f.inputStream().use { it.copyTo(o) } }
-        } catch (e: Exception) {
-            contentResolver.delete(u, null, null)
-            throw e
-        }
-        contentResolver.update(u, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-        return u
     }
 
     private fun oferecer(u: Uri) {

@@ -987,7 +987,7 @@ class GravarActivity : AppCompatActivity() {
         pararInsta()
         salvar()
         sair {
-            startActivity(Intent(this, JogoActivity::class.java).putExtra("id", j.id))
+            startActivity(Intent(this, JogoActivity::class.java).putExtra("id", j.id).putExtra("trazer", j.externas.isNotEmpty()))
             finish()
         }
     }

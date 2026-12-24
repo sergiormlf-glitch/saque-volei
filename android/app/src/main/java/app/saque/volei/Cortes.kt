@@ -3,6 +3,7 @@ package app.saque.volei
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
+import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -20,15 +21,16 @@ import java.nio.ByteBuffer
  */
 object Cortes {
 
-    class Trecho(val uri: Uri, val iniMs: Long, val fimMs: Long)
+    /* fonte = vídeo lido de fora do celular (câmera por Wi-Fi), no lugar da uri */
+    class Trecho(val uri: Uri, val iniMs: Long, val fimMs: Long, val fonte: MediaDataSource? = null)
 
     private fun tipo(f: MediaFormat) = (f.getString(MediaFormat.KEY_MIME) ?: "").substringBefore('/')
 
     /* formatos de vídeo e áudio de um arquivo, por tipo ("video", "audio") */
-    private fun formatos(c: Context, u: Uri): Map<String, MediaFormat> {
+    private fun formatos(c: Context, u: Uri, fonte: MediaDataSource? = null): Map<String, MediaFormat> {
         val ex = MediaExtractor()
         return try {
-            ex.setDataSource(c, u, null)
+            if (fonte != null) ex.setDataSource(fonte) else ex.setDataSource(c, u, null)
             (0 until ex.trackCount).map { ex.getTrackFormat(it) }
                 .filter { tipo(it) == "video" || tipo(it) == "audio" }
                 .associateBy { tipo(it) }
@@ -81,13 +83,13 @@ object Cortes {
      * vezes = 2 deixa o vídeo na metade da velocidade, sem som: os 60 quadros de cada segundo
      * passam a durar 2 segundos (30 por segundo). Como os quadros são copiados, a qualidade é a mesma.
      */
-    fun cortar(c: Context, trechos: List<Trecho>, nome: String, vezes: Int = 1): Uri? {
+    fun cortar(c: Context, trechos: List<Trecho>, nome: String, vezes: Int = 1, pasta: String = "Movies/Saque/Lances", comecou: (Long) -> Unit = {}): Uri? {
         if (trechos.isEmpty()) return null
         val cr = c.contentResolver
         val cv = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, nome)
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/Saque/Lances")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, pasta)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val destino = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv) ?: return null
@@ -95,9 +97,10 @@ object Cortes {
         var ok = false
         try {
             val primeiro = trechos.first().uri
+            val fonte1 = trechos.first().fonte
             val rot = runCatching {
                 MediaMetadataRetriever().run {
-                    setDataSource(c, primeiro)
+                    if (fonte1 != null) setDataSource(fonte1) else setDataSource(c, primeiro)
                     val r = extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                     release()
                     r
@@ -109,7 +112,7 @@ object Cortes {
                 // trilhas de saída montadas a partir do primeiro arquivo
                 val saida = HashMap<String, Int>()
                 var maior = 1 shl 20
-                for ((k, f) in formatos(c, primeiro)) {
+                for ((k, f) in formatos(c, primeiro, fonte1)) {
                     if (vezes > 1 && k != "video") continue
                     saida[k] = m.addTrack(f)
                     if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) maior = maxOf(maior, f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
@@ -125,7 +128,7 @@ object Cortes {
                     val ex = MediaExtractor()
                     var ultimo = desloc
                     try {
-                        ex.setDataSource(c, tr.uri, null)
+                        if (tr.fonte != null) ex.setDataSource(tr.fonte) else ex.setDataSource(c, tr.uri, null)
                         val mapa = HashMap<Int, Int>()
                         var trilhaVideo = -1
                         for (i in 0 until ex.trackCount) {
@@ -154,6 +157,7 @@ object Cortes {
                             if (base < 0) {
                                 if (trilha != trilhaVideo) { ex.advance(); continue }
                                 base = t
+                                if (tr === trechos.first()) comecou(t / 1000)
                             }
                             if (t < base) { ex.advance(); continue }
                             val n = ex.readSampleData(buf, 0)

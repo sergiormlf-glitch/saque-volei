@@ -165,22 +165,55 @@ class JogoActivity : AppCompatActivity() {
         for (a in j.angulos) {
             val l = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
             val achou = j.ancoras.any { it.angulo == a.uri }
-            val estado = if (achou) "✓ Acertado pelo som" else if (a.ajuste != 0L) "✓ Acertado à mão" else if (a.buscado) "Não reconheci o som: acerte à mão em Ver os 2 ângulos" else "Esperando para acertar"
+            val pelaHora = j.ancoras.any { it.angulo == a.uri && it.pelaHora }
+            val estado = if (pelaHora) "Acertado pela hora: confira em 2 ângulos" else if (achou) "✓ Acertado pelo som" else if (a.ajuste != 0L) "✓ Acertado à mão" else if (a.buscado) "Não reconheci o som: acerte à mão em Ver os 2 ângulos" else "Esperando para acertar"
             val t = vertical()
             t.addView(texto(a.nome, 14f, Cor.REDE, negrito = true))
-            t.addView(texto(estado, 13f, if (achou || a.ajuste != 0L) Cor.OK else Cor.ALERTA))
+            t.addView(texto(estado, 13f, if ((achou && !pelaHora) || a.ajuste != 0L) Cor.OK else Cor.ALERTA))
             l.addView(t, lp(0, WRAP, 1f))
             l.addView(botao("✕", Cor.QUADRA, Cor.MUDO, 16f) { tirarAngulo(a) }.apply { contentDescription = "Tirar este ângulo" })
             c.addView(l, lp().margem(this, cima = 8))
         }
         val tv = texto("", 14f, Cor.DESTAQUE, negrito = true)
         estadoAngulo = tv
-        tv.some(!acertando)
+        tv.some(!acertando && !trazendo)
         c.addView(tv, lp().margem(this, cima = 8))
+        val daCamera = Insta.faltando(j).size
+        if (daCamera > 0) c.addView(botao(if (trazendo) "Trazendo…" else if (daCamera == 1) "Trazer 1 lance da Insta360" else "Trazer $daCamera lances da Insta360", Cor.DESTAQUE, Cor.NOITE, 17f) { trazerDaInsta() },
+            lp(MATCH, dp(50)).margem(this, cima = 10))
         c.addView(botao(if (j.angulos.isEmpty()) "Juntar outro ângulo" else "Juntar mais vídeos", if (j.angulos.isEmpty()) Cor.DESTAQUE else Cor.LINHA, if (j.angulos.isEmpty()) Cor.NOITE else Cor.REDE, 17f) {
             escolherVideos.launch(arrayOf("video/*"))
         }, lp(MATCH, dp(50)).margem(this, cima = 10))
         col.addView(c, lp().margem(this, cima = 14))
+    }
+
+    private var trazendo = false
+
+    /* copia da câmera, pelo Wi-Fi dela, só os trechos dos lances */
+    private fun trazerDaInsta() {
+        if (trazendo) return
+        conectarInsta { ok ->
+            if (!ok || trazendo) return@conectarInsta
+            trazendo = true
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            montar()
+            val id = j.id
+            Insta.pedir({
+                Insta.trazer(applicationContext, id) { t -> runOnUiThread { estadoAngulo?.apply { text = t; some(false) } } }
+            }) { r ->
+                trazendo = false
+                if (isFinishing || isDestroyed) return@pedir
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                Repo.carregar(this, id)?.let { j = it }
+                montar()
+                r.onSuccess { aviso(if (it == 1) "Trouxe 1 lance da câmera" else "Trouxe $it lances da câmera") }
+                    .onFailure { e ->
+                        AlertDialog.Builder(this).setTitle("Não trouxe tudo da câmera").setMessage(if (e is Insta.Falha) e.message else "A conexão com a câmera falhou. Chegue perto dela e tente de novo.")
+                            .setPositiveButton("Entendi", null).show()
+                    }
+                acertarAngulos()
+            }
+        }
     }
 
     private fun acertarAngulos() {

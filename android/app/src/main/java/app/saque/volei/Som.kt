@@ -115,7 +115,11 @@ object Som {
             val uris = novos.map { it.uri }.toSet()
             n.ancoras.removeAll { it.angulo in uris }
             n.ancoras += achadas.filter { x -> n.angulos.any { it.uri == x.angulo } }
-            n.angulos.forEach { if (it.uri in uris) it.buscado = true }
+            n.angulos.forEach { a ->
+                if (a.uri in uris) a.buscado = true
+                // o som não ajudou: usa a hora em que as duas gravações começaram
+                if (a.uri in uris && a.palpite != null && n.ancoras.none { it.angulo == a.uri }) n.ancoras += a.palpite
+            }
         }
     }
 }

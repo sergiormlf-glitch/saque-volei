@@ -36,6 +36,7 @@ class NovoJogoActivity : AppCompatActivity() {
     private var corB = CORES_TIMES[1].second
     private var som = true
     private var dois = false
+    private var insta = false
     private var qualidade = "1080p60"
 
     private lateinit var conteudo: FrameLayout
@@ -176,6 +177,7 @@ class NovoJogoActivity : AppCompatActivity() {
         c.addView(cores(corB) { corB = it })
         c.addView(chave("Gravar com som", som) { som = it }, lp().margem(this, cima = 18))
         c.addView(chave("Vou usar um segundo celular (câmera extra)", dois) { dois = it }, lp().margem(this, cima = 8))
+        c.addView(chave("Vou usar uma Insta360 pelo Wi-Fi", insta) { insta = it }, lp().margem(this, cima = 8))
         return c
     }
 
@@ -281,11 +283,11 @@ class NovoJogoActivity : AppCompatActivity() {
             papel = if (extra) "extra" else if (dois) "principal" else "unico",
             times = arrayOf(timeA, timeB),
             cores = intArrayOf(corA, corB),
-            som = som || dois || extra,   // o som acerta os dois vídeos
+            som = som || dois || extra || insta,   // o som acerta os dois vídeos
             criado = System.currentTimeMillis()
         )
         Repo.salvar(this, j)
-        startActivity(Intent(this, GravarActivity::class.java).putExtra("id", j.id))
+        startActivity(Intent(this, GravarActivity::class.java).putExtra("id", j.id).putExtra("insta", insta && !extra))
         finish()
     }
 }

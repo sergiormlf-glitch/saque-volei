@@ -2,6 +2,7 @@ package app.saque.volei
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
@@ -79,8 +80,13 @@ class GravarActivity : AppCompatActivity() {
     private lateinit var linha: Linha
     private lateinit var btZoom: TextView
     private lateinit var grade: Grade
-    /* quadro pequeno reservado para uma segunda câmera ao vivo (próxima versão) */
+    /* quadro pequeno da Insta360: estado agora; a imagem ao vivo entra aqui com o pacote oficial dela */
     private lateinit var quadroExtra: FrameLayout
+    private lateinit var tvInsta: TextView
+    private var instaUso = false                 // conectada para este jogo
+    private var instaGravando: Externa? = null
+    private var instaChecagem = 0L
+    private var instaTexto = ""
 
     private val pedirPermissao = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         if (r[Manifest.permission.CAMERA] == true) ligarCamera()
@@ -119,6 +125,7 @@ class GravarActivity : AppCompatActivity() {
         val faltam = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
             .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (faltam.isEmpty()) ligarCamera() else pedirPermissao.launch(faltam.toTypedArray())
+        if (savedInstanceState == null && intent.getBooleanExtra("insta", false)) ligarInsta()
         atualizar()
     }
 
@@ -282,7 +289,10 @@ class GravarActivity : AppCompatActivity() {
             background = fundo(Cor.NOITE, dp(10).toFloat(), dp(2), Cor.LINHA)
             visibility = View.GONE
         }
-        area.addView(quadroExtra, FrameLayout.LayoutParams(dp(208), dp(117), Gravity.TOP or Gravity.END).apply { topMargin = dp(8) })
+        tvInsta = texto("", 13f, Cor.REDE, negrito = true).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(6), dp(8), dp(6)) }
+        quadroExtra.addView(tvInsta, FrameLayout.LayoutParams(MATCH, MATCH))
+        quadroExtra.setOnClickListener { menuInsta() }
+        area.addView(quadroExtra, FrameLayout.LayoutParams(dp(190), dp(76), Gravity.TOP or Gravity.END).apply { topMargin = dp(8) })
         centro.addView(area, lp(MATCH, 0, 1f))
 
         linha = Linha(this).apply { jogo = j }
@@ -379,6 +389,7 @@ class GravarActivity : AppCompatActivity() {
                 conferirEspaco()
                 conferirBateria()
             }
+            conferirInsta(agora)
             relogio.postDelayed(this, 500)
         }
     }
@@ -482,6 +493,7 @@ class GravarActivity : AppCompatActivity() {
         try {
             gravacao = prep.start(ContextCompat.getMainExecutor(this)) { ev -> aoEvento(ev, parte) }
             tentativasInicio = 0
+            gravarInsta()
         } catch (e: IllegalStateException) {
             // a câmera ainda está fechando o arquivo anterior: tenta de novo daqui a pouco
             j.partes.remove(parte)
@@ -703,6 +715,109 @@ class GravarActivity : AppCompatActivity() {
         }
     }
 
+    /* ---------- Insta360 por Wi-Fi ---------- */
+
+    private fun ligarInsta() = conectarInsta { ok ->
+        if (!ok) return@conectarInsta
+        if (!j.som) mostrarAviso("Este jogo está sem som. Sem som, os dois vídeos são acertados só pela hora.")
+        instaUso = true
+        instaTexto = "preparando…"
+        pintarInsta()
+        Insta.pedir({ Insta.preparar(); Insta.estado() }) { r ->
+            r.onSuccess { mostrarEstado(it); if (gravacao != null) gravarInsta() }
+                .onFailure { instaTexto = "não respondeu"; pintarInsta(); mostrarAviso(it.message ?: "A Insta360 não respondeu") }
+        }
+    }
+
+    /* a câmera começa junto com a primeira parte e só para no fim do jogo: as pausas são só do celular */
+    private fun gravarInsta() {
+        if (!instaUso || instaGravando != null) return
+        val x = Externa(System.currentTimeMillis(), 0L, "")
+        instaGravando = x
+        val ctx = applicationContext
+        val id = j.id
+        Insta.pedir({
+            val antes = Insta.ultimoVideo   // aqui, na fila da câmera: a preparação já terminou
+            val a = System.currentTimeMillis()
+            Insta.gravar()
+            Externa((a + System.currentTimeMillis()) / 2, 0L, antes)
+        }) { r ->
+            r.onSuccess { y ->
+                if (instaGravando === x) { instaGravando = y; j.externas.add(y); salvar(); pintarInsta() }
+                else encerrarInsta(ctx, id, y)   // mandaram parar antes de a câmera responder
+            }.onFailure {
+                if (instaGravando === x) instaGravando = null
+                pintarInsta()
+                mostrarAviso("A Insta360 não começou a gravar. ${it.message ?: ""} O celular continua gravando.")
+            }
+        }
+    }
+
+    private fun pararInsta() {
+        val x = instaGravando ?: return
+        instaGravando = null
+        if (x !in j.externas) return   // ainda estava começando: para assim que ela responder
+        encerrarInsta(applicationContext, j.id, x)
+    }
+
+    private fun encerrarInsta(ctx: Context, id: String, x: Externa) {
+        x.fim = System.currentTimeMillis()
+        if (x !in j.externas) j.externas.add(x)
+        instaTexto = "parando…"
+        pintarInsta()
+        salvar()
+        // continua mesmo com esta tela fechada; se falhar, os vídeos são procurados no cartão na hora de trazer
+        Insta.pedir({
+            val u = Insta.parar()
+            Insta.anotarUltimo()
+            Repo.mudar(ctx, id) { n -> n.externas.find { it.inicio == x.inicio }?.apply { urls = u; ate = Insta.ultimoVideo } }
+            u
+        }) { r ->
+            r.onSuccess { x.urls = it; x.ate = Insta.ultimoVideo }
+                .onFailure { android.widget.Toast.makeText(ctx, "A Insta360 não respondeu. Pare a gravação na própria câmera.", android.widget.Toast.LENGTH_LONG).show() }
+            instaChecagem = 0L
+            if (!isFinishing) pintarInsta()
+        }
+    }
+
+    private fun mostrarEstado(e: Insta.Estado) {
+        instaTexto = "bateria ${e.bateria}%" + when (e.cartao) {
+            "pass", "" -> ""
+            "noCard" -> " · SEM CARTÃO"
+            "noSpace" -> " · CARTÃO CHEIO"
+            else -> " · problema no cartão"
+        }
+        pintarInsta()
+    }
+
+    private fun conferirInsta(agora: Long) {
+        if (!instaUso) return
+        if (instaGravando != null) pintarInsta()
+        if (agora - instaChecagem < 8_000L) return
+        instaChecagem = agora
+        Insta.pedir({ runCatching { Insta.estado() }.getOrElse { if (Insta.procurar(applicationContext)) Insta.estado() else throw it } }) { r ->
+            if (isFinishing) return@pedir
+            r.onSuccess { mostrarEstado(it) }.onFailure { instaTexto = if (instaGravando != null) "sem sinal: ela segue gravando" else "sem sinal"; pintarInsta() }
+        }
+    }
+
+    private fun pintarInsta() {
+        quadroExtra.some(!instaUso)
+        val x = instaGravando
+        val hora = if (x != null && x in j.externas) "● REC " + tempo(System.currentTimeMillis() - x.inicio) else if (x != null) "começando…" else "○ parada"
+        tvInsta.text = "Insta360${if (Insta.modelo.contains("X")) " " + Insta.modelo.substringAfterLast(' ') else ""}\n$hora\n$instaTexto"
+        tvInsta.setTextColor(if (instaTexto.startsWith("sem sinal") || "CARTÃO" in instaTexto) Cor.ALERTA else Cor.REDE)
+    }
+
+    private fun menuInsta() {
+        val itens = mutableListOf<Pair<String, () -> Unit>>()
+        if (instaGravando != null) itens += "Parar só a Insta360" to { pararInsta() }
+        else if (gravacao != null) itens += "Começar a gravar na Insta360" to { gravarInsta() }
+        itens += "Conectar de novo" to { ligarInsta() }
+        if (instaGravando == null) itens += "Não usar a Insta360" to { instaUso = false; Insta.soltar(this); pintarInsta() }
+        AlertDialog.Builder(this).setTitle("Insta360").setItems(itens.map { it.first }.toTypedArray()) { _, i -> itens[i].second() }.show()
+    }
+
     /* ---------- menus ---------- */
 
     private fun configuracoes() {
@@ -718,6 +833,7 @@ class GravarActivity : AppCompatActivity() {
             grade.some(!v)
             prefs.edit().putBoolean("grade", v).apply()
         }
+        if (!j.extra) itens += (if (instaUso) "Insta360 (conectada)" else "Conectar a Insta360 pelo Wi-Fi") to { if (instaUso) menuInsta() else ligarInsta() }
         itens += "Trocar a câmera (lente)" to { trocarLente() }
         if (j.doisCelulares) itens += "Como acertar os dois celulares" to { explicarPalma() }
         itens += "O que este celular aceita gravar" to {
@@ -833,7 +949,7 @@ class GravarActivity : AppCompatActivity() {
             .setItems(arrayOf("Finalizar o jogo", "Sair e continuar depois", "Voltar para a gravação")) { _, i ->
                 when (i) {
                     0 -> finalizar()
-                    1 -> sair { finish() }
+                    1 -> { pararInsta(); sair { finish() } }
                 }
             }
             .show()
@@ -851,6 +967,7 @@ class GravarActivity : AppCompatActivity() {
 
     private fun finalizar() {
         j.encerrado = true
+        pararInsta()
         salvar()
         sair {
             startActivity(Intent(this, JogoActivity::class.java).putExtra("id", j.id))

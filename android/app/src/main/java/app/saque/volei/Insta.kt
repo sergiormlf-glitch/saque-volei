@@ -337,7 +337,7 @@ object Insta {
                 }
                 ini = fim
             }
-            } finally { abertas.forEach { runCatching { it.close() } } }
+            } finally { abertas.forEach { largar(it) } }
         }
         return feitos
     }
@@ -358,8 +358,12 @@ object Insta {
         @Synchronized
         override fun readAt(p: Long, b: ByteArray, of: Int, n: Int): Int { if (p >= f.length()) return -1; f.seek(p); return f.read(b, of, n) }
         override fun getSize() = f.length()
-        override fun close() { f.close(); arquivo.delete() }
+        override fun close() {}   // o Android chama isto depois de cada leitura; a cópia ainda vai ser usada
+        @Synchronized
+        fun apagar() { f.close(); arquivo.delete() }
     }
+
+    private fun largar(f: MediaDataSource) { runCatching { if (f is Copia) f.apagar() else f.close() } }
 
     fun fonte(c: Context, url: String, progresso: (String) -> Unit): MediaDataSource {
         try { return Leitor(url) } catch (e: Falha) { if (e.message != SEM_PEDACOS) throw e }
@@ -448,7 +452,7 @@ object Insta {
                     val lance = f.size * 1000.0 / ms.coerceAtLeast(1) * (PRE + POS + 2 * FOLGA) / 1000
                     l += (lance / porSeg < 120) to "Wi-Fi: %.1f MB por segundo. Cada lance demora uns %d segundos para vir".format(java.util.Locale("pt", "BR"), porSeg / 1e6, Math.ceil(lance / porSeg).toInt())
                 }
-            } finally { f.close() }
+            } finally { largar(f) }
         } catch (e: Exception) {
             l += false to (if (e is Falha) e.message!! else "Parou aqui: ${e.javaClass.simpleName} ${e.message ?: ""}")
         }

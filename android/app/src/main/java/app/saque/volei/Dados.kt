@@ -53,12 +53,13 @@ class Parte(var nome: String, var uri: String = "", var inicio: Long = 0L, var d
 class Angulo(
     val uri: String, val nome: String, var ajuste: Long = 0L, var buscado: Boolean = false,
     val lance: Long = 0L,          // veio da câmera por Wi-Fi só para este lance
-    val palpite: Ancora? = null    // acerto pela hora, usado se o som não ajudar
+    val palpite: Ancora? = null,   // acerto pela hora, usado se o som não ajudar
+    val lenta: String = ""         // o mesmo lance em câmera lenta
 ) {
     fun json(): JSONObject = JSONObject().put("uri", uri).put("nome", nome).put("ajuste", ajuste).put("buscado", buscado)
-        .put("lance", lance).apply { palpite?.let { put("palpite", it.json()) } }
+        .put("lance", lance).put("lenta", lenta).apply { palpite?.let { put("palpite", it.json()) } }
     companion object {
-        fun de(o: JSONObject) = Angulo(o.optString("uri"), o.optString("nome"), o.optLong("ajuste"), o.optBoolean("buscado"), o.optLong("lance"), o.optJSONObject("palpite")?.let { Ancora.de(it) })
+        fun de(o: JSONObject) = Angulo(o.optString("uri"), o.optString("nome"), o.optLong("ajuste"), o.optBoolean("buscado"), o.optLong("lance"), o.optJSONObject("palpite")?.let { Ancora.de(it) }, o.optString("lenta"))
     }
 }
 

@@ -809,10 +809,26 @@ class GravarActivity : AppCompatActivity() {
         tvInsta.setTextColor(if (instaTexto.startsWith("sem sinal") || "CARTÃO" in instaTexto) Cor.ALERTA else Cor.REDE)
     }
 
+    /* confere a câmera antes do jogo e mostra uma lista do que está certo e do que falta */
+    private fun testarInsta() = conectarInsta { ok ->
+        if (!ok) return@conectarInsta
+        val ctx = applicationContext
+        val d = AlertDialog.Builder(this).setTitle("Testando a Insta360").setMessage("Espere uns 20 segundos…").setCancelable(false).show()
+        Insta.pedir({ Insta.testar(ctx) { t -> runOnUiThread { if (d.isShowing) d.setMessage(t) } } }) { r ->
+            if (isFinishing || isDestroyed) return@pedir
+            d.dismiss()
+            val l = r.getOrDefault(emptyList())
+            AlertDialog.Builder(this).setTitle(if (l.isNotEmpty() && l.all { it.first }) "Insta360 pronta para o jogo" else "Insta360: veja o que falta")
+                .setMessage(l.joinToString("\n\n") { (if (it.first) "✓ " else "✗ ") + it.second } + "\n\nO vídeo do teste ficou no cartão da câmera.")
+                .setPositiveButton("Fechar", null).show()
+        }
+    }
+
     private fun menuInsta() {
         val itens = mutableListOf<Pair<String, () -> Unit>>()
         if (instaGravando != null) itens += "Parar só a Insta360" to { pararInsta() }
         else if (gravacao != null) itens += "Começar a gravar na Insta360" to { gravarInsta() }
+        if (instaGravando == null && gravacao == null) itens += "Testar a Insta360" to { testarInsta() }
         itens += "Conectar de novo" to { ligarInsta() }
         if (instaGravando == null) itens += "Não usar a Insta360" to { instaUso = false; Insta.soltar(this); pintarInsta() }
         AlertDialog.Builder(this).setTitle("Insta360").setItems(itens.map { it.first }.toTypedArray()) { _, i -> itens[i].second() }.show()
@@ -834,6 +850,7 @@ class GravarActivity : AppCompatActivity() {
             prefs.edit().putBoolean("grade", v).apply()
         }
         if (!j.extra) itens += (if (instaUso) "Insta360 (conectada)" else "Conectar a Insta360 pelo Wi-Fi") to { if (instaUso) menuInsta() else ligarInsta() }
+        if (!j.extra && !instaUso && gravacao == null) itens += "Testar a Insta360" to { testarInsta() }
         itens += "Trocar a câmera (lente)" to { trocarLente() }
         if (j.doisCelulares) itens += "Como acertar os dois celulares" to { explicarPalma() }
         itens += "O que este celular aceita gravar" to {

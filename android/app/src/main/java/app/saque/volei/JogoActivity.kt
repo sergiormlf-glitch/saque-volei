@@ -125,6 +125,13 @@ class JogoActivity : AppCompatActivity() {
                 }
                 if (j.angulos.isNotEmpty()) bt("2 ângulos", Cor.AZUL, Cor.REDE) { abrirDuplo(e.parte, e.tVideo - PRE, e.tVideo + POS) }
                 c.addView(bs, lp().margem(this, cima = 8))
+                j.angulos.find { it.lance == e.id }?.let { a ->
+                    val bi = horizontal()
+                    fun bt2(t: String, u: String) = bi.addView(botao(t, Cor.LINHA, Cor.REDE, 15f) { abrirUri(Uri.parse(u)) }.apply { setPadding(dp(4), dp(8), dp(4), dp(8)) }, lp(0, dp(48), 1f).margem(this, esq = 3, dir = 3))
+                    bt2("▶ Insta360", a.uri)
+                    if (a.lenta.isNotEmpty()) bt2("▶ Insta360 lenta", a.lenta)
+                    c.addView(bi, lp().margem(this, cima = 6))
+                }
             }
             col.addView(c, lp().margem(this, baixo = 8))
         }

@@ -11,4 +11,5 @@ App nativo (Kotlin + CameraX) para gravar jogos de vôlei com placar e marcaçã
 - Assinatura: guarde a chave no segredo SAQUE_KEYSTORE_B64 do repositório (o cache do GitHub pode apagá-la).
 - O código do jogo (3 letras) marca os arquivos de dois celulares para juntar na edição.
 - Insta360 (X3, X4, X5) pelo Wi-Fi dela, com o protocolo oficial aberto OSC (Insta.kt): liga e para junto com o celular, mostra bateria e cartão, e traz só os trechos dos lances. Use o modo de uma lente só, com som.
+- Na tela de gravação, ⚙ > Testar a Insta360 grava 6 segundos e confere conexão, cartão, lente, quadros, som e velocidade do Wi-Fi.
 - A imagem ao vivo da Insta360 ainda não aparece: precisa do SDK oficial, com usuário e senha pedidos em https://www.insta360.com/sdk/apply. O quadro da tela de gravação já está reservado para ela.

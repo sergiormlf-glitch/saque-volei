@@ -19,8 +19,10 @@ import android.text.InputType
 import android.widget.EditText
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -219,6 +221,7 @@ object Insta {
         private fun ir(p: Long) {
             soltar()
             val c = abrir(url)
+            c.readTimeout = 8_000   // Wi-Fi parado: desiste logo e tenta de novo
             c.setRequestProperty("Range", "bytes=$p-")
             val cod = c.responseCode
             if (cod != 206) { c.disconnect(); throw Falha(if (cod == 200) SEM_PEDACOS else "A câmera não entregou o vídeo ($cod)") }
@@ -279,6 +282,7 @@ object Insta {
     }
 
     const val SEM_PEDACOS = "A câmera não deixa ler só um pedaço do vídeo"
+    private const val PASTA = "Movies/Saque/Insta360"
     private const val FOLGA = 8_000L   // a hora dos dois aparelhos não bate certinho: pega um pouco mais dos dois lados
 
     /* lances que a câmera filmou e que ainda não vieram para o celular */
@@ -306,10 +310,13 @@ object Insta {
             if (urls.any { it.endsWith(".insv", true) })
                 throw Falha("A câmera gravou em 360. Exporte o vídeo no app da Insta360 e use Juntar outro ângulo. Da próxima vez, use o modo de uma lente só.")
             // quando cada arquivo começou, pelo relógio do celular
-            val duracoes = urls.map { duracao(it) }
+            val abertas = ArrayList<MediaDataSource>()
+            try {
+            for (u in urls) abertas += fonte(c, u, progresso)
+            val duracoes = abertas.map { duracao(it) }
             val total = duracoes.sum()
             var ini = if (total + 15_000 < parou - x.inicio) parou - total else x.inicio
-            for ((k, u) in urls.withIndex()) {
+            for (k in urls.indices) {
                 val fim = ini + duracoes[k]
                 for (e in meus) {
                     if (e.hora !in ini until fim + (if (k == urls.lastIndex) 5_000 else 0)) continue
@@ -319,31 +326,133 @@ object Insta {
                     val nome = j.nomeArquivo(e.parte).substringBefore("_cam").substringBefore("_parte") + "_insta_lance%02d".format(
                         j.eventos.filter { it.tipo == "lance" }.sortedBy { it.hora }.indexOfFirst { it.id == e.id } + 1)
                     var comeco = de
-                    val leitor = Leitor(u)
-                    val r = try {
-                        Cortes.cortar(c, listOf(Cortes.Trecho(Uri.EMPTY, de, ate, leitor)), nome, pasta = "Movies/Saque/Insta360") { comeco = it }
-                    } finally { leitor.close() } ?: throw Falha("A conexão com a câmera caiu no meio do lance. Chegue perto dela e tente de novo.")
-                    val a = Angulo(r.toString(), "$nome.mp4", lance = e.id,
-                        palpite = Ancora(e.parte, r.toString(), e.tVideo, e.hora - ini - comeco, true))
+                    val r = Cortes.cortar(c, listOf(Cortes.Trecho(Uri.EMPTY, de, ate, abertas[k])), nome, pasta = PASTA) { comeco = it } ?: throw Falha("A conexão com a câmera caiu no meio do lance. Chegue perto dela e tente de novo.")
+                    val noLance = e.hora - ini - comeco
+                    val lenta = if (e.lenta && (Cortes.quadros(c, r) ?: 0.0) > 45)
+                        Cortes.cortar(c, listOf(Cortes.Trecho(r, noLance - PRE_LENTA, noLance + POS)), nome + "_lenta", 2, PASTA)?.toString() ?: "" else ""
+                    val a = Angulo(r.toString(), "$nome.mp4", lance = e.id, lenta = lenta,
+                        palpite = Ancora(e.parte, r.toString(), e.tVideo, noLance, true))
                     Repo.mudar(c, id) { n -> n.angulos.add(a) }
                     feitos++
                 }
                 ini = fim
             }
+            } finally { abertas.forEach { runCatching { it.close() } } }
         }
         return feitos
     }
 
-    private fun duracao(u: String): Long {
+    private fun duracao(l: MediaDataSource): Long {
         val r = MediaMetadataRetriever()
-        val l = Leitor(u)
         return try {
             r.setDataSource(l)
             r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: throw Falha("Não consegui abrir o vídeo da câmera")
         } finally {
             runCatching { r.release() }
-            l.close()
         }
+    }
+
+    /* plano B, para câmera que não entrega só um pedaço: copia o arquivo inteiro para um lugar provisório */
+    class Copia(val arquivo: File) : MediaDataSource() {
+        private val f = RandomAccessFile(arquivo, "r")
+        @Synchronized
+        override fun readAt(p: Long, b: ByteArray, of: Int, n: Int): Int { if (p >= f.length()) return -1; f.seek(p); return f.read(b, of, n) }
+        override fun getSize() = f.length()
+        override fun close() { f.close(); arquivo.delete() }
+    }
+
+    fun fonte(c: Context, url: String, progresso: (String) -> Unit): MediaDataSource {
+        try { return Leitor(url) } catch (e: Falha) { if (e.message != SEM_PEDACOS) throw e }
+        val con = abrir(url)
+        val arq = File(c.externalCacheDir ?: c.cacheDir, "insta_" + nome(url))
+        try {
+            if (con.responseCode != 200) throw Falha("A câmera não entregou o vídeo (${con.responseCode})")
+            val total = con.contentLengthLong
+            if (total > arq.parentFile!!.usableSpace - 1_000_000_000L)
+                throw Falha("Esta câmera só entrega o vídeo inteiro, e ele não cabe no celular (${total / 1_000_000_000} GB). Libere espaço e tente de novo.")
+            var feito = 0L
+            var pct = -1L
+            arq.outputStream().use { o ->
+                val b = ByteArray(1 shl 18)
+                while (true) {
+                    val n = con.inputStream.read(b)
+                    if (n < 0) break
+                    o.write(b, 0, n)
+                    feito += n
+                    if (total > 0 && feito * 100 / total != pct) { pct = feito * 100 / total; progresso("Copiando o vídeo da câmera: $pct%…") }
+                }
+            }
+            if (total > 0 && feito < total) throw Falha("A conexão com a câmera caiu. Chegue perto dela e tente de novo.")
+            return Copia(arq)
+        } catch (e: Exception) {
+            arq.delete()
+            throw e
+        } finally {
+            con.disconnect()
+        }
+    }
+
+    /* ---------- teste ---------- */
+
+    /* grava 6 segundos e confere tudo o que o Saque precisa. Cada linha: deu certo? + o que achou */
+    fun testar(c: Context, progresso: (String) -> Unit): List<Pair<Boolean, String>> {
+        val l = ArrayList<Pair<Boolean, String>>()
+        try {
+            progresso("Conversando com a câmera…")
+            val i = chamar("/osc/info", espera = 5_000)
+            l += true to "Conectou: ${i.optString("model")} · versão ${i.optString("firmwareVersion")}"
+            val e = estado()
+            l += (e.cartao == "pass") to "Cartão: ${if (e.cartao == "pass") "certo" else e.cartao} · bateria ${e.bateria}%"
+            preparar()
+            val antes = ultimoVideo
+            progresso("Gravando 6 segundos…")
+            val ini = System.currentTimeMillis()
+            gravar()
+            val demora = System.currentTimeMillis() - ini
+            Thread.sleep(6_000)
+            val urls = parar()
+            l += true to "Ligou e parou pelo Saque (resposta em $demora ms)"
+            progresso("Procurando o vídeo no cartão…")
+            Thread.sleep(1_500)
+            anotarUltimo()
+            val arqs = arquivosDe(Externa(ini, 0, antes, ultimoVideo, urls))
+            if (arqs.isEmpty()) { l += false to "Não achei o vídeo no cartão"; return l }
+            val tipo = nome(arqs.first()).substringAfterLast('.').lowercase()
+            if (tipo == "insv") { l += false to "A câmera está em 360. Mude para vídeo de UMA LENTE SÓ e teste de novo"; return l }
+            l += true to "Vídeo de uma lente: ${nome(arqs.last())}"
+            progresso("Abrindo o vídeo pelo Wi-Fi…")
+            val pedacos = runCatching { Leitor(arqs.last()).close() }
+            l += pedacos.isSuccess to if (pedacos.isSuccess) "Traz só os trechos dos lances" else "Não traz só o trecho: vai copiar o vídeo inteiro (mais demorado)"
+            val f = fonte(c, arqs.last(), progresso)
+            try {
+                val r = MediaMetadataRetriever()
+                r.setDataSource(f)
+                fun m(k: Int) = r.extractMetadata(k)
+                val ms = m(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+                val fps = (m(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toDoubleOrNull() ?: 0.0) * 1000 / ms.coerceAtLeast(1)
+                val som = m(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != null
+                if (ms == 0L) { l += false to "O vídeo veio, mas o celular não conseguiu ler"; return l }
+                l += (fps > 45) to "Imagem: ${m(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)}x${m(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)} a ${Math.round(fps)} quadros" + if (fps > 45) "" else " (para câmera lenta, use 60)"
+                l += som to if (som) "Som: tem" else "Som: NÃO tem. Ligue o microfone da câmera"
+                runCatching { r.release() }
+                if (pedacos.isSuccess) {
+                    progresso("Medindo o Wi-Fi…")
+                    val t = System.nanoTime()
+                    var lido = 0L
+                    Leitor(arqs.last()).let { x ->
+                        val b = ByteArray(1 shl 20)
+                        while (System.nanoTime() - t < 5_000_000_000L) { val n = x.readAt(lido, b, 0, b.size); if (n <= 0) break; lido += n }
+                        x.close()
+                    }
+                    val porSeg = lido * 1e9 / (System.nanoTime() - t)
+                    val lance = f.size * 1000.0 / ms.coerceAtLeast(1) * (PRE + POS + 2 * FOLGA) / 1000
+                    l += (lance / porSeg < 120) to "Wi-Fi: %.1f MB por segundo. Cada lance demora uns %d segundos para vir".format(java.util.Locale("pt", "BR"), porSeg / 1e6, Math.ceil(lance / porSeg).toInt())
+                }
+            } finally { f.close() }
+        } catch (e: Exception) {
+            l += false to (if (e is Falha) e.message!! else "Parou aqui: ${e.javaClass.simpleName} ${e.message ?: ""}")
+        }
+        return l
     }
 }
 

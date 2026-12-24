@@ -9,14 +9,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.annotation.OptIn
-import androidx.media3.common.C
-import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
-import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
@@ -35,47 +31,57 @@ private const val ESPERA_MS = 60_000L
 
 /*
  * Junta as duas imagens em um vídeo só, seguindo a edição: em cada pedaço aparece uma, a outra ou as duas,
- * em velocidade normal ou lenta. O som é sempre o do vídeo do jogo.
+ * em velocidade normal ou lenta. O som é sempre o do vídeo do jogo; na câmera lenta fica mudo.
  */
 @OptIn(UnstableApi::class)
 class Montagem(
     c: Context, private val plano: Plano, private val destino: File,
     private val progresso: (Int) -> Unit, private val fim: (String?) -> Unit
 ) {
+    private val app = c.applicationContext
     private val relogio = Handler(Looper.getMainLooper())
     private val t = Transformer.Builder(c).setVideoMimeType(MimeTypes.VIDEO_H264)
         // celular simples com vídeo em 4K pode demorar a entregar os primeiros quadros
         .setMaxDelayBetweenMuxerSamplesMs(ESPERA_MS).addListener(object : Transformer.Listener {
-        override fun onCompleted(x: Composition, r: ExportResult) { relogio.removeCallbacksAndMessages(null); fim(null) }
-        override fun onError(x: Composition, r: ExportResult, e: ExportException) { relogio.removeCallbacksAndMessages(null); fim(e.errorCodeName) }
+        override fun onCompleted(x: Composition, r: ExportResult) { relogio.removeCallbacksAndMessages(null); limpar(); fim(null) }
+        override fun onError(x: Composition, r: ExportResult, e: ExportException) { relogio.removeCallbacksAndMessages(null); limpar(); fim(e.errorCodeName) }
     }).build()
 
-    /* pedaços seguidos na mesma velocidade viram um só: quem troca a imagem é o arranjo, sem emenda no vídeo */
-    private fun corridas(): List<Pedaco> {
-        val l = ArrayList<Pedaco>()
-        for (p in plano.pedacos) {
-            val u = l.lastOrNull()
-            if (u != null && u.lento == p.lento && u.ate == p.de) l[l.lastIndex] = Pedaco(u.de, p.ate, 0, p.lento) else l += p
-        }
-        return l
+    /* cada câmera entra como um trecho contínuo; de = onde ele começa no arquivo */
+    private fun fita(uri: Uri, de: Long, mudo: Boolean): EditedMediaItemSequence {
+        val m = MediaItem.Builder().setUri(uri).setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(de).setEndPositionMs(de + plano.dura).build()
+        ).build()
+        return EditedMediaItemSequence.Builder(
+            EditedMediaItem.Builder(m).setRemoveAudio(mudo)
+                .setEffects(Effects(emptyList(), listOf(Presentation.createForWidthAndHeight(1920, 1080, Presentation.LAYOUT_SCALE_TO_FIT)))).build()
+        ).build()
     }
 
-    private fun fita(uri: String, dif: Long, mudo: Boolean): EditedMediaItemSequence {
-        val itens = corridas().map { p ->
-            val m = MediaItem.Builder().setUri(Uri.parse(uri)).setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(p.de + dif).setEndPositionMs(p.ate + dif).build()
-            ).build()
-            val som = ArrayList<AudioProcessor>()
-            val imagem = ArrayList<Effect>()
-            if (p.lento) Effects.createExperimentalSpeedChangingEffect(object : SpeedProvider {
-                override fun getSpeed(timeUs: Long) = 0.5f
-                override fun getNextSpeedChangeTimeUs(timeUs: Long) = C.TIME_UNSET
-            }).let { som += it.first; imagem += it.second }
-            imagem += Presentation.createForWidthAndHeight(1920, 1080, Presentation.LAYOUT_SCALE_TO_FIT)
-            EditedMediaItem.Builder(m).setRemoveAudio(mudo).setEffects(Effects(if (mudo) emptyList() else som, imagem)).build()
-        }
-        return EditedMediaItemSequence.Builder(itens).build()
+    @Volatile private var cancelada = false
+    private val provisorios = listOf(File(destino.path + ".a"), File(destino.path + ".b"))
+
+    fun comecar() {
+        val a = Uri.parse(plano.jogo)
+        val b = Uri.parse(plano.outro)
+        val de = plano.pedacos.first().de
+        if (plano.pedacos.none { it.lento }) { juntar(a to de, b to de + plano.diferenca); return }
+        // com câmera lenta: antes de juntar, deixa os dois trechos já na velocidade certa
+        Thread {
+            val r = runCatching {
+                val x = Cortes.esticar(app, a, 0, plano.pedacos, true, provisorios[0]) { cancelada }
+                val y = Cortes.esticar(app, b, plano.diferenca, plano.pedacos, false, provisorios[1]) { cancelada }
+                (Uri.fromFile(provisorios[0]) to x) to (Uri.fromFile(provisorios[1]) to y)
+            }
+            if (cancelada) { limpar(); return@Thread }
+            relogio.post {
+                if (cancelada) { limpar(); return@post }
+                r.onSuccess { juntar(it.first, it.second) }.onFailure { limpar(); fim("não consegui preparar a câmera lenta (confira o espaço livre)") }
+            }
+        }.start()
     }
+
+    private fun limpar() { provisorios.forEach { it.delete() } }
 
     /* a imagem que aparece neste instante do vídeo pronto */
     private fun modoEm(us: Long): Int {
@@ -84,9 +90,9 @@ class Montagem(
         return plano.pedacos.last().modo
     }
 
-    fun comecar() {
-        val jogo = fita(plano.jogo, 0, false)
-        val outro = fita(plano.outro, plano.diferenca, true)
+    private fun juntar(a: Pair<Uri, Long>, b: Pair<Uri, Long>) {
+        val jogo = fita(a.first, a.second, false)
+        val outro = fita(b.first, b.second, true)
         // a primeira da lista fica por cima: no modo "no canto" é a imagem pequena
         val (cima, baixo) = if (plano.trocado) jogo to outro else outro to jogo
         val verCima = if (plano.trocado) VER_CELULAR else VER_OUTRO
@@ -112,7 +118,7 @@ class Montagem(
         })
     }
 
-    fun cancelar() { relogio.removeCallbacksAndMessages(null); t.cancel(); destino.delete() }
+    fun cancelar() { cancelada = true; relogio.removeCallbacksAndMessages(null); t.cancel(); limpar(); destino.delete() }
 
     companion object {
         fun paraGaleria(c: Context, f: File, nome: String): Uri? {

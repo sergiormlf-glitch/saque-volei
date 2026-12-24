@@ -101,5 +101,10 @@ fun Jogo.planejar(e: Evento, modo: Int, duraOutro: (String) -> Long): Plano? {
 
 /* lances com as duas imagens acertadas e ainda sem o vídeo montado */
 fun Jogo.paraMontar(): List<Evento> = eventos.filter { e ->
-    e.tipo == "lance" && e.juntos.isEmpty() && partes.getOrNull(e.parte - 1)?.uri?.isNotEmpty() == true && ancora(e.parte, e.tVideo) != null
+    e.tipo == "lance" && e.juntos.isEmpty() && partes.getOrNull(e.parte - 1)?.uri?.isNotEmpty() == true && ancora(e.parte, e.tVideo)?.let { an ->
+        val ang = angulos.find { it.uri == an.angulo } ?: return@let false
+        // a outra câmera já filmava neste momento? (e ainda, quando se sabe o tamanho do vídeo dela)
+        val la = e.tVideo + an.outroMs - an.tMs + ang.ajuste
+        la > 0 && (ang.dur == 0L || la < ang.dur)
+    } == true
 }.sortedBy { it.hora }

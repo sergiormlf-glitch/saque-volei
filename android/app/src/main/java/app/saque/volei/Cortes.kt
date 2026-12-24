@@ -193,6 +193,113 @@ object Cortes {
         return destino
     }
 
+    /* um quadro de silêncio em AAC, com 1 e com 2 canais */
+    private val MUDO1 = byteArrayOf(0x00, 0xc8.toByte(), 0x00, 0x80.toByte(), 0x23, 0x80.toByte())
+    private val MUDO2 = byteArrayOf(0x21, 0x00, 0x49, 0x90.toByte(), 0x02, 0x19, 0x00, 0x23, 0x80.toByte())
+
+    /*
+     * Copia o trecho dos pedaços para um arquivo provisório, com os quadros dos pedaços lentos durando o dobro.
+     * Não recodifica. Nos pedaços lentos o som vira silêncio, para o resto continuar no lugar certo.
+     * dif = diferença entre este vídeo e o do jogo. Devolve em que ponto do arquivo novo começa o primeiro pedaço.
+     */
+    fun esticar(c: Context, uri: Uri, dif: Long, pedacos: List<Pedaco>, comSom: Boolean, destino: java.io.File, parar: () -> Boolean): Long {
+        val zero = (pedacos.first().de + dif) * 1000
+        val fim = (pedacos.last().ate + dif) * 1000 + 300_000
+        // instante do vídeo original (contado do primeiro pedaço) -> instante no arquivo esticado
+        fun novo(t: Long): Long {
+            var saida = 0L
+            for (p in pedacos) {
+                val x = (p.de + dif) * 1000
+                val y = (p.ate + dif) * 1000
+                if (t < y) return if (t < x) t - x + saida else saida + (t - x) * (if (p.lento) 2 else 1)
+                saida += p.dura * 1000
+            }
+            return saida + t - (pedacos.last().ate + dif) * 1000
+        }
+        val v = MediaExtractor()
+        val s = MediaExtractor()
+        val m = MediaMuxer(destino.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        try {
+            v.setDataSource(c, uri, null)
+            val iv = (0 until v.trackCount).first { tipo(v.getTrackFormat(it)) == "video" }
+            val fv = v.getTrackFormat(iv)
+            v.selectTrack(iv)
+            v.seekTo(zero, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val base = v.sampleTime.coerceAtLeast(0)
+            val desvio = -novo(base)   // o arquivo novo começa no quadro-chave, um pouco antes do primeiro pedaço
+            if (fv.containsKey(MediaFormat.KEY_ROTATION)) m.setOrientationHint(fv.getInteger(MediaFormat.KEY_ROTATION))
+            val sv = m.addTrack(fv)
+            var ss = -1
+            var quadro = 0.0
+            var mudo = MUDO2
+            if (comSom) {
+                s.setDataSource(c, uri, null)
+                (0 until s.trackCount).firstOrNull { s.getTrackFormat(it).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC }?.let { i ->
+                    val fs = s.getTrackFormat(i)
+                    val canais = fs.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    if (canais <= 2) {
+                        s.selectTrack(i)
+                        s.seekTo(base, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                        ss = m.addTrack(fs)
+                        quadro = 1024e6 / fs.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        mudo = if (canais == 1) MUDO1 else MUDO2
+                    }
+                }
+            }
+            m.start()
+            val buf = ByteBuffer.allocate(maxOf(16 shl 20, if (fv.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) fv.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 0))
+            val info = MediaCodec.BufferInfo()
+            var nSom = 0L
+            // o som sai em fila contínua: em cada quadro, o som daquele instante ou silêncio
+            fun somAte(us: Long) {
+                while (ss >= 0) {
+                    val t = (nSom * quadro).toLong()
+                    if (t > us) return
+                    val o = t - desvio
+                    var soma = 0L
+                    var origem = zero + o
+                    var lento = false
+                    if (o >= 0) for (p in pedacos) {
+                        val d = p.dura * 1000
+                        if (o < soma + d) { lento = p.lento; origem = (p.de + dif) * 1000 + (o - soma) / (if (p.lento) 2 else 1); break }
+                        soma += d
+                        origem = (p.ate + dif) * 1000 + o - soma
+                    }
+                    var n = 0
+                    if (!lento) {
+                        while (s.sampleTime in 0 until origem - (quadro / 2).toLong()) s.advance()
+                        n = if (s.sampleTime >= 0) s.readSampleData(buf, 0) else 0
+                    }
+                    if (n <= 0) { buf.clear(); buf.put(mudo); buf.flip(); n = mudo.size }
+                    info.set(0, n, t, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                    m.writeSampleData(ss, buf, info)
+                    nSom++
+                }
+            }
+            while (true) {
+                if (parar()) throw java.io.InterruptedIOException()
+                val t = v.sampleTime
+                if (t < 0 || t > fim) break
+                val pts = novo(t) + desvio
+                if (pts >= 0) {
+                    somAte(pts)
+                    buf.clear()
+                    val n = v.readSampleData(buf, 0)
+                    if (n < 0) break
+                    info.set(0, n, pts, if ((v.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                    m.writeSampleData(sv, buf, info)
+                }
+                v.advance()
+            }
+            m.stop()
+            return desvio / 1000
+        } finally {
+            runCatching { m.release() }
+            v.release()
+            s.release()
+        }
+    }
+
     /* de onde sai o vídeo de um lance: 30 s antes e 3 s depois, emendando com a parte anterior se precisar */
     fun trechosDo(c: Context, j: Jogo, e: Evento, pre: Long = PRE): List<Trecho> {
         val p = j.partes.getOrNull(e.parte - 1) ?: return emptyList()

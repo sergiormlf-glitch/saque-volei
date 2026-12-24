@@ -190,10 +190,14 @@ class DuploActivity : AppCompatActivity() {
     }
 
     /* mantém os dois vídeos juntos: diferença pequena corrige na velocidade, grande corrige pulando */
+    private var tocava = false
     private val tique = object : Runnable {
         override fun run() {
             val t = a.currentPosition
             if (a.isPlaying && t >= fim) a.pause()
+            // ao pausar, põe os dois exatamente no mesmo instante: é quando se compara o lance quadro a quadro
+            if (tocava && !a.playWhenReady) irPara(t)
+            tocava = a.playWhenReady
             if (fim > ini) barra.progress = ((t - ini) * 1000 / (fim - ini)).toInt().coerceIn(0, 1000)
             tvTempo.text = "${tempo(t - ini)} / ${tempo(fim - ini)}"
             val agora = android.os.SystemClock.elapsedRealtime()

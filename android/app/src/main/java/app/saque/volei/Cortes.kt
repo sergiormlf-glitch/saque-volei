@@ -235,7 +235,7 @@ object Cortes {
                     progresso(feitos++, total)
                     val trechos = trechosDo(c, j, e, PRE_LENTA)
                     val fps = trechos.minOfOrNull { quadros(c, it.uri) ?: 0.0 } ?: 0.0
-                    val r = if (fps in 1.0..45.0) SEM_LENTA else cortar(c, trechos, nome + "_lenta", 2)?.toString()
+                    val r = if (fps > 0.0 && fps <= 45.0) SEM_LENTA else cortar(c, trechos, nome + "_lenta", 2)?.toString()
                     if (r != null) Repo.mudar(c, id) { n -> n.eventos.find { it.id == e.id }?.corteLento = r }
                 }
             }

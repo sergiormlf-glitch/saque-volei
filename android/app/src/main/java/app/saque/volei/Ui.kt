@@ -3,6 +3,10 @@ package app.saque.volei
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
+import android.widget.ImageView
+import androidx.core.content.res.ResourcesCompat
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -10,18 +14,19 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
-/* Cores do Saque (as mesmas do app web) */
+/* Cores do Saque: azul e amarelo de bola de vôlei */
 object Cor {
-    val NOITE = 0xFF0B1D33.toInt()
-    val QUADRA = 0xFF12304F.toInt()
-    val LINHA = 0xFF24527C.toInt()
-    val REDE = 0xFFEEF3F7.toInt()
-    val MUDO = 0xFF9FB3C8.toInt()
-    val LARANJA = 0xFFF27F1B.toInt()
-    val BOLA = 0xFFFFD23F.toInt()
-    val PERIGO = 0xFFE5484D.toInt()
+    val NOITE = 0xFF05153A.toInt()      // fundo
+    val QUADRA = 0xFF0D2A66.toInt()     // cartões
+    val LINHA = 0xFF2B55A8.toInt()      // bordas
+    val AZUL = 0xFF1254C8.toInt()       // azul vivo
+    val REDE = 0xFFF4F7FF.toInt()       // texto
+    val MUDO = 0xFFA9BCE4.toInt()       // texto de apoio
+    val DESTAQUE = 0xFFFFD400.toInt()   // amarelo: ação principal e lances
+    val ALERTA = 0xFFFFB02E.toInt()
+    val PERIGO = 0xFFE5383B.toInt()
     val OK = 0xFF3DD68C.toInt()
-    val VEU = 0xB30B1D33.toInt()
+    val VEU = 0xB305153A.toInt()
 }
 
 val CORES_TIMES = listOf(
@@ -45,6 +50,22 @@ fun corDoTexto(fundo: Int): Int {
 const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
+fun Context.letra(id: Int): Typeface = ResourcesCompat.getFont(this, id) ?: Typeface.DEFAULT
+
+/* brilho ao tocar */
+fun View.toque(raio: Int) {
+    foreground = RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), null, fundo(-1, context.dp(raio).toFloat()))
+}
+
+fun degrade(de: Int, ate: Int, raio: Float): GradientDrawable =
+    GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(de, ate)).apply { cornerRadius = raio }
+
+/* a bola do Saque saindo pelo canto do cartão */
+fun Context.bola(): ImageView = ImageView(this).apply {
+    setImageResource(R.drawable.bola)
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+}
+
 fun Context.dp(v: Number): Int = (v.toFloat() * resources.displayMetrics.density + 0.5f).toInt()
 
 fun fundo(cor: Int, raio: Float, borda: Int = 0, corBorda: Int = 0): GradientDrawable =
@@ -64,7 +85,7 @@ fun Context.texto(
     text = t
     textSize = tam
     setTextColor(cor)
-    typeface = Typeface.create(if (cond) "sans-serif-condensed" else "sans-serif", if (negrito) Typeface.BOLD else Typeface.NORMAL)
+    typeface = letra(if (cond) R.font.barlow_cond_extra else if (negrito) R.font.barlow_forte else R.font.barlow_media)
 }
 
 fun Context.botao(
@@ -78,8 +99,9 @@ fun Context.botao(
     textSize = tam
     setTextColor(corTexto)
     gravity = Gravity.CENTER
-    typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-    background = fundo(cor, dp(12).toFloat())
+    typeface = letra(R.font.barlow_cond)
+    background = fundo(cor, dp(14).toFloat())
+    toque(14)
     setPadding(dp(16), dp(10), dp(16), dp(10))
     minHeight = dp(48)
     isClickable = true
@@ -88,7 +110,7 @@ fun Context.botao(
 }
 
 fun Context.vertical(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-fun Context.horizontal(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+fun Context.horizontal(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
 
 fun lp(w: Int = MATCH, h: Int = WRAP, peso: Float = 0f): LinearLayout.LayoutParams = LinearLayout.LayoutParams(w, h, peso)
 

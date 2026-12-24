@@ -62,7 +62,26 @@ object Cortes {
         return true
     }
 
-    fun cortar(c: Context, trechos: List<Trecho>, nome: String): Uri? {
+    /* quadros por segundo que o arquivo tem de verdade */
+    fun quadros(c: Context, u: Uri): Double? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(c, u)
+            val n = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toDoubleOrNull()
+            val d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDoubleOrNull()
+            if (n != null && d != null && d > 500) n * 1000 / d else null
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    /*
+     * vezes = 2 deixa o vídeo na metade da velocidade, sem som: os 60 quadros de cada segundo
+     * passam a durar 2 segundos (30 por segundo). Como os quadros são copiados, a qualidade é a mesma.
+     */
+    fun cortar(c: Context, trechos: List<Trecho>, nome: String, vezes: Int = 1): Uri? {
         if (trechos.isEmpty()) return null
         val cr = c.contentResolver
         val cv = ContentValues().apply {
@@ -91,6 +110,7 @@ object Cortes {
                 val saida = HashMap<String, Int>()
                 var maior = 1 shl 20
                 for ((k, f) in formatos(c, primeiro)) {
+                    if (vezes > 1 && k != "video") continue
                     saida[k] = m.addTrack(f)
                     if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) maior = maxOf(maior, f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
                 }
@@ -140,7 +160,7 @@ object Cortes {
                             if (n < 0) break
                             info.offset = 0
                             info.size = n
-                            info.presentationTimeUs = t - base + desloc
+                            info.presentationTimeUs = (t - base) * vezes + desloc
                             info.flags = if ((ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                             m.writeSampleData(mapa.getValue(trilha), buf, info)
                             ultimo = maxOf(ultimo, info.presentationTimeUs)
@@ -170,11 +190,11 @@ object Cortes {
     }
 
     /* de onde sai o vídeo de um lance: 30 s antes e 3 s depois, emendando com a parte anterior se precisar */
-    fun trechosDo(c: Context, j: Jogo, e: Evento): List<Trecho> {
+    fun trechosDo(c: Context, j: Jogo, e: Evento, pre: Long = PRE): List<Trecho> {
         val p = j.partes.getOrNull(e.parte - 1) ?: return emptyList()
         if (p.uri.isEmpty()) return emptyList()
-        val atual = Trecho(Uri.parse(p.uri), e.tVideo - PRE, e.tVideo + POS)
-        val falta = PRE - e.tVideo
+        val atual = Trecho(Uri.parse(p.uri), e.tVideo - pre, e.tVideo + POS)
+        val falta = pre - e.tVideo
         val ant = j.partes.getOrNull(e.parte - 2)
         if (falta > 1000 && p.emenda && ant != null && ant.uri.isNotEmpty() && ant.dur > 0) {
             val uAnt = Uri.parse(ant.uri)
@@ -200,20 +220,27 @@ object Cortes {
         try {
             val j = Repo.carregar(c, id) ?: return null
             val lances = j.eventos.filter { it.tipo == "lance" }.sortedBy { it.hora }
-            val lista = lances.filter { it.corte.isEmpty() && it.parte > 0 && j.partes.getOrNull(it.parte - 1)?.uri?.isNotEmpty() == true }
-            lista.forEachIndexed { i, e ->
-                progresso(i, lista.size)
+            val total = faltando(j)
+            var feitos = 0
+            for (e in lances) {
+                if (!temVideo(j, e)) continue
                 val num = lances.indexOf(e) + 1
                 val nome = j.nomeArquivo(e.parte).replace("_parte${e.parte}", "") + "_lance%02d".format(num)
-                val u = cortar(c, trechosDo(c, j, e), nome)
-                if (u != null) {
-                    e.corte = u.toString()
-                    // se o jogo foi apagado da lista enquanto isso, não recria
-                    if (Repo.existe(c, id)) Repo.salvar(c, j)
+                if (e.corte.isEmpty()) {
+                    progresso(feitos++, total)
+                    val u = cortar(c, trechosDo(c, j, e), nome)
+                    if (u != null) Repo.mudar(c, id) { n -> n.eventos.find { it.id == e.id }?.corte = u.toString() }
+                }
+                if (e.lenta && e.corteLento.isEmpty()) {
+                    progresso(feitos++, total)
+                    val trechos = trechosDo(c, j, e, PRE_LENTA)
+                    val fps = trechos.minOfOrNull { quadros(c, it.uri) ?: 0.0 } ?: 0.0
+                    val r = if (fps in 1.0..45.0) SEM_LENTA else cortar(c, trechos, nome + "_lenta", 2)?.toString()
+                    if (r != null) Repo.mudar(c, id) { n -> n.eventos.find { it.id == e.id }?.corteLento = r }
                 }
             }
-            progresso(lista.size, lista.size)
-            return j
+            progresso(total, total)
+            return Repo.carregar(c, id)
         } finally {
             synchronized(trava) {
                 ocupados.remove(id)
@@ -222,7 +249,9 @@ object Cortes {
         }
     }
 
-    fun faltando(j: Jogo) = j.eventos.count {
-        it.tipo == "lance" && it.corte.isEmpty() && it.parte > 0 && j.partes.getOrNull(it.parte - 1)?.uri?.isNotEmpty() == true
-    }
+    private fun temVideo(j: Jogo, e: Evento) =
+        e.tipo == "lance" && e.parte > 0 && j.partes.getOrNull(e.parte - 1)?.uri?.isNotEmpty() == true
+
+    fun faltando(j: Jogo) = j.eventos.filter { temVideo(j, it) }
+        .sumOf { (if (it.corte.isEmpty()) 1 else 0) + (if (it.lenta && it.corteLento.isEmpty()) 1 else 0).toInt() }
 }

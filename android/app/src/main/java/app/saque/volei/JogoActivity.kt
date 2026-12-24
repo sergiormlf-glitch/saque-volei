@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
@@ -18,6 +19,7 @@ class JogoActivity : AppCompatActivity() {
     private var csvUri: Uri? = null
     private var cortando = false
     private var tvCortes: TextView? = null
+    private var rolagem: ScrollView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,6 +28,7 @@ class JogoActivity : AppCompatActivity() {
         j = jogo
         montar()
         gerarCortes()
+        acertarAngulos()
     }
 
     /* cria os vídeos curtos dos lances (30 s antes + 3 s depois), um por um, em segundo plano */
@@ -53,25 +56,30 @@ class JogoActivity : AppCompatActivity() {
     private fun montar() {
         val col = vertical().apply { setPadding(dp(18), dp(18), dp(18), dp(32)) }
         val topo = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
-        topo.addView(botao("←", Cor.NOITE, tam = 24f) { finish() })
+        topo.addView(botao("←", Cor.NOITE, tam = 24f) { finish() }.apply { contentDescription = "Voltar" })
         topo.addView(texto(j.nome, 24f, Cor.REDE, negrito = true, cond = true), lp(0, WRAP, 1f).margem(this, esq = 8))
         col.addView(topo)
         col.addView(texto("${j.nomeEsporte} · ${j.modo} · código #${j.codigo}", 14f, Cor.MUDO))
 
         if (!j.extra) {
             val pl = vertical().apply {
-                background = fundo(Cor.QUADRA, dp(14).toFloat())
+                background = degrade(Cor.AZUL, Cor.QUADRA, dp(20).toFloat())
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 gravity = Gravity.CENTER
             }
-            pl.addView(texto("${j.times[0]}  ${j.sets[0]} x ${j.sets[1]}  ${j.times[1]}", 22f, Cor.REDE, negrito = true, cond = true).apply { gravity = Gravity.CENTER })
+            pl.addView(texto("${j.times[0]}  ${j.sets[0]} x ${j.sets[1]}  ${j.times[1]}", 28f, Cor.REDE, cond = true).apply { gravity = Gravity.CENTER })
             val parciais = (j.parciais + if (j.pts[0] + j.pts[1] > 0) listOf("${j.pts[0]}x${j.pts[1]}") else emptyList()).joinToString("  ·  ")
             if (parciais.isNotEmpty()) pl.addView(texto(parciais, 15f, Cor.MUDO).apply { gravity = Gravity.CENTER })
             col.addView(pl, lp().margem(this, cima = 14))
         }
 
+        if (j.extra) {
+            col.addView(botao("Enviar os vídeos para o celular principal", Cor.DESTAQUE, Cor.NOITE, 18f) { enviarVideos() }, lp(MATCH, dp(56)).margem(this, cima = 14))
+            col.addView(texto("Escolha Quick Share: funciona sem internet, com os celulares perto um do outro. No principal, abra o jogo e toque em Juntar outro ângulo.", 14f, Cor.MUDO).apply { setPadding(0, dp(6), 0, 0) })
+        } else montarAngulos(col)
+
         val acoes = horizontal()
-        acoes.addView(botao("Salvar planilha", Cor.LARANJA, Cor.NOITE, 16f) { salvarCsv(false) }, lp(0, dp(52), 1f).margem(this, dir = 6))
+        acoes.addView(botao("Salvar planilha", Cor.QUADRA, tam = 16f) { salvarCsv(false) }, lp(0, dp(52), 1f).margem(this, dir = 6))
         acoes.addView(botao("Enviar planilha", Cor.QUADRA, tam = 16f) { salvarCsv(true) }, lp(0, dp(52), 1f).margem(this, esq = 6))
         col.addView(acoes, lp().margem(this, cima = 14))
         col.addView(texto("A planilha tem a hora de cada lance em cada vídeo, com 30 segundos antes e 3 depois.", 13f, Cor.MUDO).apply { setPadding(0, dp(6), 0, 0) })
@@ -82,8 +90,11 @@ class JogoActivity : AppCompatActivity() {
             val c = cartao()
             c.addView(texto("Parte ${i + 1} · ${tempo(p.dur)}", 17f, Cor.REDE, negrito = true))
             c.addView(texto(p.nome, 12f, Cor.MUDO))
-            if (p.erro.isNotEmpty()) c.addView(texto(if (p.uri.isEmpty()) "Não foi salva: ${p.erro}" else "Salva, com aviso: ${p.erro}", 12f, Cor.BOLA))
-            if (p.uri.isNotEmpty()) c.setOnClickListener { abrirVideo(p, null) }
+            if (p.erro.isNotEmpty()) c.addView(texto(if (p.uri.isEmpty()) "Não foi salva: ${p.erro}" else "Salva, com aviso: ${p.erro}", 12f, Cor.ALERTA))
+            if (p.uri.isNotEmpty()) {
+                c.setOnClickListener { abrirVideo(p, null) }
+                if (j.angulos.isNotEmpty()) c.addView(botao("Ver os 2 ângulos", Cor.AZUL, tam = 15f) { abrirDuplo(i + 1, 0, p.dur) }, lp(WRAP, WRAP).margem(this, cima = 8))
+            }
             col.addView(c, lp().margem(this, baixo = 8))
         }
 
@@ -91,7 +102,7 @@ class JogoActivity : AppCompatActivity() {
         col.addView(texto("Lances (${lances.size})", 16f, Cor.MUDO, negrito = true).apply { setPadding(0, dp(20), 0, dp(6)) })
         if (lances.isEmpty()) col.addView(texto("Nenhum lance marcado.", 15f, Cor.MUDO))
         else {
-            val tv = texto(if (cortando) "Preparando os vídeos dos lances…" else "Cada lance vira um vídeo curto com os 30 segundos antes do toque, na pasta Movies/Saque/Lances.", 13f, if (cortando) Cor.BOLA else Cor.MUDO)
+            val tv = texto(if (cortando) "Preparando os vídeos dos lances…" else "Cada lance vira um vídeo curto com os 30 segundos antes do toque, na pasta Movies/Saque/Lances. A câmera lenta mostra os 10 segundos finais.", 13f, if (cortando) Cor.ALERTA else Cor.MUDO)
             tvCortes = tv
             col.addView(tv, lp().margem(this, baixo = 8))
         }
@@ -101,20 +112,132 @@ class JogoActivity : AppCompatActivity() {
             c.addView(texto("${i + 1}. $onde", 17f, Cor.REDE, negrito = true))
             if (!j.extra) c.addView(texto("${e.set}º set · placar ${e.placar}", 13f, Cor.MUDO))
             val p = j.partes.getOrNull(e.parte - 1)
-            if (e.corte.isNotEmpty()) {
-                c.addView(texto("▶ Ver o vídeo do lance", 14f, Cor.LARANJA, negrito = true))
-                c.setOnClickListener { abrirUri(Uri.parse(e.corte)) }
-            } else if (p != null && p.uri.isNotEmpty()) c.setOnClickListener { abrirVideo(p, e) }
+            if (p != null && p.uri.isNotEmpty()) {
+                val bs = horizontal()
+                fun bt(t: String, cor: Int, ct: Int, acao: () -> Unit) = bs.addView(
+                    botao(t, cor, ct, 15f, acao).apply { setPadding(dp(4), dp(8), dp(4), dp(8)) }, lp(0, dp(48), 1f).margem(this, esq = 3, dir = 3))
+                if (e.corte.isNotEmpty()) bt("▶ Normal", Cor.DESTAQUE, Cor.NOITE) { abrirUri(Uri.parse(e.corte)) }
+                else c.setOnClickListener { abrirVideo(p, e) }
+                when {
+                    e.corteLento == SEM_LENTA -> c.addView(texto("Sem câmera lenta: este vídeo não foi gravado a 60 quadros.", 13f, Cor.ALERTA))
+                    e.corteLento.isNotEmpty() -> bt("▶ Câmera lenta", Cor.REDE, Cor.QUADRA) { abrirUri(Uri.parse(e.corteLento)) }
+                    !e.lenta -> bt("Criar lenta", Cor.LINHA, Cor.REDE) { criarLenta(e) }
+                }
+                if (j.angulos.isNotEmpty()) bt("2 ângulos", Cor.AZUL, Cor.REDE) { abrirDuplo(e.parte, e.tVideo - PRE, e.tVideo + POS) }
+                c.addView(bs, lp().margem(this, cima = 8))
+            }
             col.addView(c, lp().margem(this, baixo = 8))
         }
 
         col.addView(botao("Apagar este jogo da lista", Cor.NOITE, Cor.PERIGO, 15f) { apagar() }, lp().margem(this, cima = 24))
-        setContentView(ScrollView(this).apply { addView(col) })
+        // volta para o mesmo lugar da lista depois de ver um vídeo
+        val y = rolagem?.scrollY ?: 0
+        val s = ScrollView(this).apply { addView(col) }
+        rolagem = s
+        setContentView(s)
+        s.post { s.scrollTo(0, y) }
+    }
+
+    /* ---------- outro ângulo ---------- */
+
+    private var estadoAngulo: TextView? = null
+    private var acertando = false
+
+    private val escolherVideos = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        val novos = uris.map { u ->
+            runCatching { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            Angulo(u.toString(), Som.nomeDe(this, u))
+        }
+        Repo.mudar(this, j.id) { n -> novos.forEach { a -> if (n.angulos.none { it.uri == a.uri }) n.angulos.add(a) } }?.let { j = it }
+        montar()
+        acertarAngulos()
+    }
+
+    private fun montarAngulos(col: LinearLayout) {
+        if (j.partes.none { it.uri.isNotEmpty() }) return
+        val c = vertical().apply {
+            background = fundo(Cor.QUADRA, dp(18).toFloat(), dp(1), Cor.LINHA)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        c.addView(texto("Dois ângulos", 22f, Cor.REDE, cond = true))
+        if (j.angulos.isEmpty()) c.addView(texto("Junte a este jogo os vídeos do outro celular ou câmera. O app acerta os dois pelo som.", 14f, Cor.MUDO))
+        for (a in j.angulos) {
+            val l = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
+            val achou = j.ancoras.any { it.angulo == a.uri }
+            val estado = if (achou) "✓ Acertado pelo som" else if (a.ajuste != 0L) "✓ Acertado à mão" else if (a.buscado) "Não reconheci o som: acerte à mão em Ver os 2 ângulos" else "Esperando para acertar"
+            val t = vertical()
+            t.addView(texto(a.nome, 14f, Cor.REDE, negrito = true))
+            t.addView(texto(estado, 13f, if (achou || a.ajuste != 0L) Cor.OK else Cor.ALERTA))
+            l.addView(t, lp(0, WRAP, 1f))
+            l.addView(botao("✕", Cor.QUADRA, Cor.MUDO, 16f) { tirarAngulo(a) }.apply { contentDescription = "Tirar este ângulo" })
+            c.addView(l, lp().margem(this, cima = 8))
+        }
+        val tv = texto("", 14f, Cor.DESTAQUE, negrito = true)
+        estadoAngulo = tv
+        tv.some(!acertando)
+        c.addView(tv, lp().margem(this, cima = 8))
+        c.addView(botao(if (j.angulos.isEmpty()) "Juntar outro ângulo" else "Juntar mais vídeos", if (j.angulos.isEmpty()) Cor.DESTAQUE else Cor.LINHA, if (j.angulos.isEmpty()) Cor.NOITE else Cor.REDE, 17f) {
+            escolherVideos.launch(arrayOf("video/*"))
+        }, lp(MATCH, dp(50)).margem(this, cima = 10))
+        col.addView(c, lp().margem(this, cima = 14))
+    }
+
+    private fun acertarAngulos() {
+        if (acertando || j.angulos.none { !it.buscado }) return
+        acertando = true
+        val id = j.id
+        Thread {
+            val r = runCatching {
+                Som.acertar(applicationContext, id) { t -> runOnUiThread { estadoAngulo?.apply { text = t; some(false) } } }
+            }.getOrNull()
+            runOnUiThread {
+                acertando = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (r != null) j = r
+                montar()
+                if (r == null) aviso("Não consegui acertar os vídeos agora")
+                else acertarAngulos()   // chegou mais algum enquanto isso?
+            }
+        }.start()
+    }
+
+    private fun tirarAngulo(a: Angulo) {
+        AlertDialog.Builder(this).setTitle("Tirar este ângulo do jogo?").setMessage("O vídeo continua no celular.")
+            .setPositiveButton("Tirar") { _, _ ->
+                Repo.mudar(this, j.id) { n -> n.angulos.removeAll { it.uri == a.uri }; n.ancoras.removeAll { it.angulo == a.uri } }?.let { j = it }
+                montar()
+            }.setNegativeButton("Voltar", null).show()
+    }
+
+    private fun abrirDuplo(parte: Int, ini: Long, fim: Long) {
+        startActivity(Intent(this, DuploActivity::class.java).putExtra("id", j.id).putExtra("parte", parte).putExtra("ini", ini).putExtra("fim", fim))
+    }
+
+    private fun enviarVideos() {
+        val us = ArrayList(j.partes.filter { it.uri.isNotEmpty() }.map { Uri.parse(it.uri) })
+        if (us.isEmpty()) { aviso("Nenhum vídeo gravado"); return }
+        val i = Intent(Intent.ACTION_SEND_MULTIPLE).setType("video/mp4").putParcelableArrayListExtra(Intent.EXTRA_STREAM, us)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(i, "Enviar os vídeos"))
+    }
+
+    private fun criarLenta(e: Evento) {
+        if (cortando) { aviso("Espere terminar os vídeos que estão sendo preparados"); return }
+        Repo.mudar(this, j.id) { n -> n.eventos.find { it.id == e.id }?.lenta = true }?.let { j = it }
+        montar()
+        gerarCortes()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // o ajuste feito à mão na tela dos dois ângulos aparece aqui
+        if (::j.isInitialized) Repo.carregar(this, j.id)?.let { j = it; montar() }
     }
 
     private fun cartao(): LinearLayout = vertical().apply {
-        background = fundo(Cor.QUADRA, dp(12).toFloat())
-        setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = fundo(Cor.QUADRA, dp(18).toFloat())
+        setPadding(dp(16), dp(14), dp(16), dp(14))
         isClickable = true
     }
 

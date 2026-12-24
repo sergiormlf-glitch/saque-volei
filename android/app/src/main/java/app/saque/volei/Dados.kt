@@ -10,6 +10,8 @@ import java.util.Locale
 
 const val PRE = 30_000L  // 30 segundos antes de cada lance no corte
 const val POS = 3_000L   // 3 segundos depois
+const val PRE_LENTA = 10_000L  // a câmera lenta pega os 10 segundos finais da jogada (e os 3 depois)
+const val SEM_LENTA = "-"      // o vídeo não tem 60 quadros: não dá câmera lenta boa
 
 class Evento(
     val id: Long,
@@ -20,17 +22,20 @@ class Evento(
     val placar: String,
     val set: Int,
     val desc: String,
-    var corte: String = ""     // vídeo curto do lance (30 s antes + 3 s depois)
+    var corte: String = "",    // vídeo curto do lance (30 s antes + 3 s depois)
+    var lenta: Boolean = false, // pediu também o vídeo em câmera lenta
+    var corteLento: String = ""
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id).put("tipo", tipo).put("parte", parte).put("tVideo", tVideo)
         .put("hora", hora).put("placar", placar).put("set", set).put("desc", desc).put("corte", corte)
+        .put("lenta", lenta).put("corteLento", corteLento)
 
     companion object {
         fun de(o: JSONObject) = Evento(
             o.optLong("id"), o.optString("tipo"), o.optInt("parte"), o.optLong("tVideo"),
             o.optLong("hora"), o.optString("placar"), o.optInt("set", 1), o.optString("desc"),
-            o.optString("corte")
+            o.optString("corte"), o.optBoolean("lenta"), o.optString("corteLento")
         )
     }
 }
@@ -41,6 +46,22 @@ class Parte(var nome: String, var uri: String = "", var inicio: Long = 0L, var d
 
     companion object {
         fun de(o: JSONObject) = Parte(o.optString("nome"), o.optString("uri"), o.optLong("inicio"), o.optLong("dur"), o.optString("erro"), o.optBoolean("emenda"))
+    }
+}
+
+/* vídeo de outro celular ou câmera, juntado a este jogo. ajuste = correção feita à mão, em ms */
+class Angulo(val uri: String, val nome: String, var ajuste: Long = 0L, var buscado: Boolean = false) {
+    fun json(): JSONObject = JSONObject().put("uri", uri).put("nome", nome).put("ajuste", ajuste).put("buscado", buscado)
+    companion object {
+        fun de(o: JSONObject) = Angulo(o.optString("uri"), o.optString("nome"), o.optLong("ajuste"), o.optBoolean("buscado"))
+    }
+}
+
+/* o mesmo instante nos dois vídeos: tMs na parte deste jogo = outroMs no arquivo do outro ângulo */
+class Ancora(val parte: Int, val angulo: String, val tMs: Long, val outroMs: Long) {
+    fun json(): JSONObject = JSONObject().put("parte", parte).put("angulo", angulo).put("tMs", tMs).put("outroMs", outroMs)
+    companion object {
+        fun de(o: JSONObject) = Ancora(o.optInt("parte"), o.optString("angulo"), o.optLong("tMs"), o.optLong("outroMs"))
     }
 }
 
@@ -64,6 +85,12 @@ class Jogo(
     val parciais = mutableListOf<String>()
     val eventos = mutableListOf<Evento>()
     val partes = mutableListOf<Parte>()
+    val angulos = mutableListOf<Angulo>()
+    val ancoras = mutableListOf<Ancora>()
+
+    /* o acerto pelo som mais próximo deste ponto (até 3 min); null = o outro ângulo não mostra este momento */
+    fun ancora(parte: Int, t: Long): Ancora? = ancoras.filter { it.parte == parte }
+        .minByOrNull { kotlin.math.abs(it.tMs - t) }?.takeIf { kotlin.math.abs(it.tMs - t) < 180_000L }
 
     val extra get() = papel == "extra"
     val doisCelulares get() = papel != "unico"
@@ -107,6 +134,8 @@ class Jogo(
         o.put("placar", estadoPlacar())
         o.put("eventos", JSONArray().apply { eventos.forEach { put(it.json()) } })
         o.put("partes", JSONArray().apply { partes.forEach { put(it.json()) } })
+        o.put("angulos", JSONArray().apply { angulos.forEach { put(it.json()) } })
+        o.put("ancoras", JSONArray().apply { ancoras.forEach { put(it.json()) } })
         return o
     }
 
@@ -125,6 +154,8 @@ class Jogo(
             o.optJSONObject("placar")?.let { j.voltarPlacar(it) }
             o.optJSONArray("eventos")?.let { a -> for (i in 0 until a.length()) j.eventos.add(Evento.de(a.getJSONObject(i))) }
             o.optJSONArray("partes")?.let { a -> for (i in 0 until a.length()) j.partes.add(Parte.de(a.getJSONObject(i))) }
+            o.optJSONArray("angulos")?.let { a -> for (i in 0 until a.length()) j.angulos.add(Angulo.de(a.getJSONObject(i))) }
+            o.optJSONArray("ancoras")?.let { a -> for (i in 0 until a.length()) j.ancoras.add(Ancora.de(a.getJSONObject(i))) }
             return j
         }
 
@@ -148,6 +179,15 @@ object Repo {
     fun carregar(c: Context, id: String): Jogo? =
         runCatching { Jogo.de(JSONObject(File(pasta(c), "$id.json").readText())) }.getOrNull()
 
+    /* lê, muda e grava de uma vez, para duas tarefas em segundo plano não apagarem o trabalho uma da outra */
+    @Synchronized
+    fun mudar(c: Context, id: String, f: (Jogo) -> Unit): Jogo? {
+        val j = carregar(c, id) ?: return null
+        f(j)
+        salvar(c, j)
+        return j
+    }
+
     fun todos(c: Context): List<Jogo> =
         (pasta(c).listFiles { f -> f.name.endsWith(".json") } ?: emptyArray())
             .mapNotNull { f -> runCatching { Jogo.de(JSONObject(f.readText())) }.getOrNull() }
@@ -164,7 +204,7 @@ private val fmtHora = SimpleDateFormat("yyyy-MM-dd HH:mm:ss,SSS", Locale.ROOT)
 fun horaReal(ms: Long): String = if (ms <= 0) "" else fmtHora.format(Date(ms))
 
 fun rotulo(e: Evento): String = when (e.tipo) {
-    "lance" -> "Lance"
+    "lance" -> if (e.lenta) "Lance (com câmera lenta)" else "Lance"
     "ponto" -> e.desc
     "fim_set" -> e.desc
     "pausa" -> "Pausa"

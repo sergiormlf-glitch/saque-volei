@@ -1,13 +1,20 @@
 package app.saque.volei
 
 import android.content.ContentValues
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.provider.MediaStore
 import android.util.Range
 import android.view.View
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
@@ -81,13 +88,16 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
     }
 
     /* liga a lente escolhida e devolve o texto da etiqueta (ex.: 1080p · 30 FPS · estável) */
-    /* qualidade escolhida: "1080p30", "1080p60" ou "4k30" */
-    var qualidade = "1080p30"
+    /* qualidade escolhida: "1080p30", "1080p60", "4k30" ou "4k60" */
+    var qualidade = "1080p60"
+    var quadrosPedidos = 0
+        private set
     var em4k = false
         private set
 
     /* bytes por segundo da qualidade em uso (para a conta de espaço) */
     fun taxa(): Long = when {
+        em4k && quadrosPedidos >= 60 -> 7_550_000L
         em4k -> 5_050_000L
         qualidade == "1080p60" -> 2_550_000L
         else -> 1_550_000L
@@ -100,7 +110,84 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
             ?.any { it.upper >= 60 } ?: false
     }.getOrDefault(false)
 
+    /* ---------- zoom e controle da imagem ---------- */
+
+    var zoomAtual = 1f
+        private set
+
+    fun limitesZoom(): Pair<Float, Float> {
+        val z = camera?.cameraInfo?.zoomState?.value ?: return 1f to 1f
+        return z.minZoomRatio to minOf(z.maxZoomRatio, 5f)
+    }
+
+    fun zoom(v: Float) {
+        val (menor, maior) = limitesZoom()
+        zoomAtual = v.coerceIn(menor, maxOf(menor, maior))
+        camera?.cameraControl?.setZoomRatio(zoomAtual)
+    }
+
+    /* o que a câmera está usando agora no automático */
+    @Volatile private var expNs = 0L
+    @Volatile private var iso = 0
+    @Volatile private var foco = -1f
+    private val leitura = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) {
+            if (modoImagem != "auto") return
+            t.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { expNs = it }
+            t.get(CaptureResult.SENSOR_SENSITIVITY)?.let { iso = it }
+            t.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { foco = it }
+        }
+    }
+
+    /* "auto", "travada" (luz e cor fixas) ou "ginasio" (obturador rápido, em múltiplo da rede de 60 Hz) */
+    @Volatile var modoImagem = "auto"
+        private set
+
+    /* muda o controle da imagem; devolve um texto para mostrar, ou null se este celular não deixa */
+    fun imagem(modo: String): String? {
+        val cam = camera ?: return null
+        val ctl = Camera2CameraControl.from(cam.cameraControl)
+        if (modo == "auto") {
+            modoImagem = "auto"
+            ctl.clearCaptureRequestOptions()
+            return "Imagem no automático"
+        }
+        val op = CaptureRequestOptions.Builder()
+        var texto = "Luz e cor travadas"
+        val info = Camera2CameraInfo.from(cam.cameraInfo)
+        if (modo == "ginasio") {
+            val manual = info.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
+            val faixa = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            if (!manual || faixa == null || expNs <= 0 || iso <= 0) return null
+            val luz = expNs.toDouble() * iso
+            // o mais rápido que ainda cabe na sensibilidade do sensor, sem passar de ISO 3200 (granulado)
+            val teto = minOf(faixa.upper, 3200)
+            val div = if (luz / (1e9 / 240) <= teto) 240 else 120
+            val exp = 1_000_000_000L / div
+            val novoIso = (luz / exp).toInt().coerceIn(faixa.lower, faixa.upper)
+            op.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, novoIso)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / quadrosPedidos.coerceAtLeast(30))
+            texto = "Modo ginásio: obturador 1/$div, ISO $novoIso"
+        } else {
+            op.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
+        }
+        op.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
+        val fixa = info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+            ?.contains(CaptureRequest.CONTROL_AF_MODE_OFF) == true
+        if (fixa && foco >= 0f) op.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, foco)
+        modoImagem = modo
+        ctl.setCaptureRequestOptions(op.build())
+        return texto
+    }
+
     fun montar(): String {
+        // a leitura de luz vale para a lente e a qualidade antigas: recomeça no automático
+        modoImagem = "auto"
+        expNs = 0L
         val p = provider ?: return ""
         val info = lentes[idx]
         val id = idDe(info)
@@ -114,15 +201,15 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
         val caps = Recorder.getVideoCapabilities(info)
         val qualidades = caps.getSupportedQualities(DynamicRange.SDR)
         val tem1080 = qualidades.contains(Quality.FHD)
-        val usar4k = qualidade == "4k30" && qualidades.contains(Quality.UHD)
-        val quer60 = qualidade == "1080p60" && tem1080 && aceita60(info)
+        val usar4k = qualidade.startsWith("4k") && qualidades.contains(Quality.UHD)
+        val quer60 = qualidade.endsWith("60") && tem1080 && aceita60(info)
         em4k = usar4k
         fun gravador() = Recorder.Builder()
             .setQualitySelector(
                 if (usar4k) QualitySelector.from(Quality.UHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
                 else QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD))
             )
-            .setTargetVideoEncodingBitRate(if (usar4k) 40_000_000 else if (quer60) 20_000_000 else if (tem1080) 12_000_000 else 8_000_000)
+            .setTargetVideoEncodingBitRate(if (usar4k && quer60) 60_000_000 else if (usar4k) 40_000_000 else if (quer60) 20_000_000 else if (tem1080) 12_000_000 else 8_000_000)
             .build()
         val podeEstavel = runCatching { caps.isStabilizationSupported }.getOrDefault(false)
         // tenta o melhor primeiro; se o celular recusar a combinação, tenta uma mais simples
@@ -140,14 +227,18 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
                 if (fps > 0) construtor.setTargetFrameRate(Range(fps, fps))
                 if (est) construtor.setVideoStabilizationEnabled(true)
                 val vc = construtor.build()
-                val prev = Preview.Builder().build()
+                val cp = Preview.Builder()
+                Camera2Interop.Extender(cp).setSessionCaptureCallback(leitura)
+                val prev = cp.build()
                 prev.setSurfaceProvider(previa.surfaceProvider)
                 val cam = p.bindToLifecycle(act, seletor, prev, vc)
-                cam.cameraControl.setZoomRatio(1f)
                 camera = cam
+                zoom(zoomAtual)
+                imagem(modoImagem)
                 captura = vc
                 estavel = est
                 quadros = fps
+                quadrosPedidos = fps
                 ultimoErro = null
                 break
             } catch (e: Exception) {

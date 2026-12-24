@@ -12,7 +12,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = (project.findProperty("codigoVersao") as String?)?.toIntOrNull() ?: 1
-        versionName = "2.2.0"
+        versionName = "2.3.0"
     }
 
     // chave própria guardada no GitHub (cache), para todas as versões terem a mesma assinatura
@@ -54,4 +54,8 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-video:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+    val media3 = "1.6.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-transformer:$media3")
+    implementation("androidx.media3:media3-effect:$media3")
 }

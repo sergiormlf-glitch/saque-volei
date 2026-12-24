@@ -4,7 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.MediaMetadataRetriever
 import android.os.BatteryManager
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -21,6 +20,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -77,6 +77,8 @@ class GravarActivity : AppCompatActivity() {
     private lateinit var menosDir: TextView
     private lateinit var btGravar: TextView
     private lateinit var linha: Linha
+    private lateinit var btZoom: TextView
+    private lateinit var grade: Grade
     /* quadro pequeno reservado para uma segunda câmera ao vivo (próxima versão) */
     private lateinit var quadroExtra: FrameLayout
 
@@ -123,11 +125,14 @@ class GravarActivity : AppCompatActivity() {
     private fun temMic() = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun ligarCamera() {
-        cam.qualidade = prefs.getString("qualidade", "1080p30") ?: "1080p30"
+        cam.qualidade = prefs.getString("qualidade", "1080p60") ?: "1080p60"
+        cam.zoom(1f)
         cam.ligar(prefs.getString("lente", null), { etiqueta ->
             tvEtiqueta.text = etiqueta
             conferirQualidade(etiqueta)
             cameraPronta = true
+            cam.zoom(prefs.getFloat("zoom", 1f))
+            btZoom.text = rotuloZoom()
             if (retomar) { retomar = false; proximaEmenda = false; iniciarParte() }
         }, { erro -> mostrarAviso(erro) })
     }
@@ -135,8 +140,10 @@ class GravarActivity : AppCompatActivity() {
     /* avisa quando o celular não aceitou a qualidade escolhida */
     private fun conferirQualidade(etiqueta: String) {
         when {
-            cam.qualidade == "4k30" && !cam.em4k ->
+            cam.qualidade.startsWith("4k") && !cam.em4k ->
                 mostrarAviso("Esta lente não grava em 4K pelo app. Está em ${etiqueta.substringBefore(" ·")}.")
+            cam.qualidade == "4k60" && !etiqueta.contains("60 FPS") ->
+                mostrarAviso("O celular não liberou 4K a 60 para o app. Está em 4K a 30, sem câmera lenta.")
             cam.qualidade == "1080p60" && !etiqueta.contains("60 FPS") ->
                 mostrarAviso("O celular não liberou 60 quadros para o app. Está gravando a 30.")
         }
@@ -145,16 +152,18 @@ class GravarActivity : AppCompatActivity() {
     private fun nomeQualidade(q: String) = when (q) {
         "1080p60" -> "1080p a 60 quadros"
         "4k30" -> "4K a 30 quadros"
+        "4k60" -> "4K a 60 quadros"
         else -> "1080p a 30 quadros"
     }
 
     private fun trocarQualidade() {
         if (gravacao != null) { aviso("Finalize a parte antes de trocar a qualidade"); return }
-        val ops = arrayOf("1080p30", "1080p60", "4k30")
+        val ops = arrayOf("1080p60", "4k30", "4k60", "1080p30")
         val textos = arrayOf(
-            "1080p a 30 quadros · cerca de 5,5 GB por hora",
-            "1080p a 60 quadros · cerca de 9 GB por hora · câmera lenta melhor",
-            "4K a 30 quadros · cerca de 18 GB por hora · esquenta mais"
+            "1080p a 60 quadros · com câmera lenta · 9 GB por hora",
+            "4K a 30 quadros · mais detalhe, sem câmera lenta · 18 GB por hora",
+            "4K a 60 quadros · detalhe e câmera lenta, se o celular aceitar · 27 GB por hora",
+            "1080p a 30 quadros · melhor com pouca luz, sem câmera lenta · 5,5 GB por hora"
         )
         AlertDialog.Builder(this)
             .setTitle("Qualidade do vídeo")
@@ -162,6 +171,7 @@ class GravarActivity : AppCompatActivity() {
                 d.dismiss()
                 cam.qualidade = ops[i]
                 fpsConferido = false
+                fpsReal = 0
                 trocouPorCalor = false
                 prefs.edit().putString("qualidade", ops[i]).apply()
                 tvAviso.visibility = View.GONE
@@ -179,7 +189,7 @@ class GravarActivity : AppCompatActivity() {
         if (st >= PowerManager.THERMAL_STATUS_SEVERE) {
             mostrarAviso("O celular está muito quente. Tire da capa e do sol" + if (cam.qualidade != "1080p30") "; se puder, troque para 1080p 30." else ".")
             if (st >= PowerManager.THERMAL_STATUS_CRITICAL) baixarPorCalor()
-        } else if (st == PowerManager.THERMAL_STATUS_MODERATE && cam.qualidade == "4k30") {
+        } else if (st == PowerManager.THERMAL_STATUS_MODERATE && cam.qualidade.startsWith("4k")) {
             mostrarAviso("O celular está esquentando com o 4K. Deixe na sombra e sem capa.")
         }
     }
@@ -190,6 +200,7 @@ class GravarActivity : AppCompatActivity() {
         trocouPorCalor = true
         val trocar = {
             cam.qualidade = "1080p30"
+            fpsReal = 0
             val et = runCatching { cam.montar() }.getOrElse { "erro ao trocar" }
             tvEtiqueta.text = et
             mostrarAviso("Celular muito quente: troquei para 1080p 30 para não parar a gravação")
@@ -208,6 +219,8 @@ class GravarActivity : AppCompatActivity() {
     private fun montarTela() {
         val raiz = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
         raiz.addView(cam.vista, FrameLayout.LayoutParams(MATCH, MATCH))
+        grade = Grade(this).apply { some(!prefs.getBoolean("grade", false)) }
+        raiz.addView(grade, FrameLayout.LayoutParams(MATCH, MATCH))
 
         val camadas = horizontal()
         painelEsq = painel(0)
@@ -230,7 +243,7 @@ class GravarActivity : AppCompatActivity() {
         linhaRec.addView(tvRec)
         linhaRec.addView(tvTempo)
         rec.addView(linhaRec)
-        tvEtiqueta = texto("abrindo câmera…", 11f, Cor.BOLA, negrito = true)
+        tvEtiqueta = texto("abrindo câmera…", 11f, Cor.ALERTA, negrito = true)
         rec.addView(tvEtiqueta)
         topo.addView(rec, lp(WRAP, WRAP))
 
@@ -248,13 +261,15 @@ class GravarActivity : AppCompatActivity() {
         topo.addView(meio, lp(0, WRAP, 1f))
         if (j.extra) placar.visibility = View.INVISIBLE
 
-        topo.addView(texto("#${j.codigo}", 15f, Cor.BOLA, negrito = true).apply { setPadding(dp(6), 0, dp(6), 0) })
+        topo.addView(texto("#${j.codigo}", 15f, Cor.ALERTA, negrito = true).apply { setPadding(dp(6), 0, dp(6), 0) })
         if (!j.extra) topo.addView(botao("↶", Cor.VEU, tam = 22f) { desfazer() }, lp(dp(52), dp(44)).margem(this, dir = 6))
+        btZoom = botao(rotuloZoom(), Cor.VEU, tam = 16f) { ajustarZoom() }
+        topo.addView(btZoom, lp(dp(64), dp(44)).margem(this, dir = 6))
         topo.addView(botao("⚙", Cor.VEU, tam = 20f) { configuracoes() }, lp(dp(52), dp(44)))
         centro.addView(topo)
 
         tvAviso = texto("", 13f, Cor.NOITE, negrito = true).apply {
-            background = fundo(Cor.BOLA, dp(8).toFloat())
+            background = fundo(Cor.ALERTA, dp(8).toFloat())
             setPadding(dp(10), dp(4), dp(10), dp(4))
             gravity = Gravity.CENTER
             visibility = View.GONE
@@ -276,8 +291,9 @@ class GravarActivity : AppCompatActivity() {
         val baixo = horizontal()
         btGravar = botao("● Gravar", Cor.PERIGO, tam = 18f) { gravarOuPausar() }
         baixo.addView(btGravar, lp(0, dp(60), 1f).margem(this, dir = 6))
-        baixo.addView(botao("LANCE", Cor.LARANJA, Cor.NOITE, 26f) { lance() }, lp(0, dp(60), 1.5f))
-        if (j.doisCelulares) baixo.addView(botao("👏 Palma", Cor.VEU, tam = 15f) { palma() }, lp(0, dp(60), 0.8f).margem(this, esq = 6))
+        baixo.addView(botao("LANCE", Cor.DESTAQUE, Cor.NOITE, 26f) { lance() }, lp(0, dp(60), 1.4f))
+        baixo.addView(botao("LANCE LENTO", Cor.REDE, Cor.QUADRA, 20f) { lance(true) }, lp(0, dp(60), 1.3f).margem(this, esq = 6))
+        if (j.doisCelulares) baixo.addView(botao("Palma", Cor.VEU, tam = 15f) { palma() }, lp(0, dp(60), 0.8f).margem(this, esq = 6))
         centro.addView(baixo)
         camadas.addView(centro, lp(0, MATCH, 1f))
         camadas.addView(painelDir, lp(dp(92), MATCH))
@@ -547,25 +563,22 @@ class GravarActivity : AppCompatActivity() {
     /* confere quantos quadros por segundo o celular gravou de verdade na primeira parte */
     private fun conferirQuadros(u: Uri) {
         fpsConferido = true
-        val pediu60 = cam.qualidade == "1080p60"
+        val pediu60 = cam.qualidade.endsWith("60")
         Thread {
-            val fps = runCatching {
-                MediaMetadataRetriever().run {
-                    setDataSource(applicationContext, u)
-                    val n = extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toDoubleOrNull()
-                    val d = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDoubleOrNull()
-                    release()
-                    if (n != null && d != null && d > 2000) n * 1000 / d else null
-                }
-            }.getOrNull() ?: return@Thread
+            val fps = Cortes.quadros(applicationContext, u) ?: return@Thread
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
                 val real = Math.round(fps).toInt()
+                fpsReal = real
                 tvEtiqueta.text = tvEtiqueta.text.toString().replace(Regex("\\d+ FPS"), "$real FPS")
-                if (pediu60 && fps < 45) mostrarAviso("Você pediu 60 quadros, mas o celular gravou a $real. A imagem está boa, só a câmera lenta fica menos suave.")
+                if (pediu60 && fps < 45) mostrarAviso("Você pediu 60 quadros, mas o celular gravou a $real. Sem 60 quadros não sai câmera lenta.")
             }
         }.start()
     }
+    private var fpsReal = 0
+
+    /* câmera lenta boa precisa de 60 quadros por segundo */
+    private fun daLenta() = if (fpsReal > 0) fpsReal > 45 else cam.quadrosPedidos >= 60
 
     /* ---------- placar e lances ---------- */
 
@@ -619,13 +632,17 @@ class GravarActivity : AppCompatActivity() {
         atualizar()
     }
 
-    private fun lance() {
+    private fun lance(lento: Boolean = false) {
         tocar()
         val a = empilhar()
-        a.ids += evento("lance", "Lance").id
+        val e = evento("lance", "Lance")
+        e.lenta = lento
+        a.ids += e.id
         salvar()
         atualizar()
-        aviso(if (gravacao == null) "Lance marcado, mas a câmera não está gravando" else "Lance marcado: o vídeo vai pegar os 30 segundos antes")
+        aviso(if (gravacao == null) "Lance marcado, mas a câmera não está gravando" else if (!lento) "Lance marcado: o vídeo vai pegar os 30 segundos antes"
+            else if (daLenta()) "Lance marcado: normal e câmera lenta"
+            else "Lance marcado, mas só normal: a câmera lenta precisa de 60 quadros")
     }
 
     private fun palma() {
@@ -695,6 +712,12 @@ class GravarActivity : AppCompatActivity() {
             itens += "Fechar o set agora" to { escolherVencedor() }
         }
         itens += "Qualidade do vídeo (agora: ${nomeQualidade(cam.qualidade)})" to { trocarQualidade() }
+        itens += "Imagem (agora: ${nomeImagem(cam.modoImagem)})" to { ajustarImagem() }
+        itens += (if (grade.visibility == View.VISIBLE) "Esconder a grade" else "Mostrar a grade para enquadrar") to {
+            val v = grade.visibility != View.VISIBLE
+            grade.some(!v)
+            prefs.edit().putBoolean("grade", v).apply()
+        }
         itens += "Trocar a câmera (lente)" to { trocarLente() }
         if (j.doisCelulares) itens += "Como acertar os dois celulares" to { explicarPalma() }
         itens += "Liberar espaço (abrir armazenamento)" to {
@@ -704,6 +727,62 @@ class GravarActivity : AppCompatActivity() {
             .setTitle("Configurações")
             .setItems(itens.map { it.first }.toTypedArray()) { _, i -> itens[i].second() }
             .show()
+    }
+
+    private fun nomeImagem(m: String) = when (m) { "travada" -> "travada"; "ginasio" -> "ginásio"; else -> "automática" }
+
+    private fun ajustarImagem() {
+        val modos = arrayOf("auto", "travada", "ginasio")
+        AlertDialog.Builder(this)
+            .setTitle("Imagem")
+            .setSingleChoiceItems(arrayOf(
+                "Automática: a câmera se ajusta sozinha",
+                "Travada: luz, cor e foco não mudam durante o jogo",
+                "Ginásio: bola menos borrada e sem luz piscando"
+            ), modos.indexOf(cam.modoImagem)) { d, i ->
+                d.dismiss()
+                if (cam.modoImagem != "auto" && modos[i] != "auto") {
+                    // volta ao automático um instante, para medir a luz de agora
+                    cam.imagem("auto")
+                    relogio.postDelayed({ aplicarImagem(modos[i]) }, 1200)
+                } else aplicarImagem(modos[i])
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun aplicarImagem(m: String) {
+        aviso(runCatching { cam.imagem(m) }.getOrNull() ?: "Este celular não deixa o app controlar isso")
+    }
+
+    private fun rotuloZoom() = "%.1f×".format(java.util.Locale("pt", "BR"), cam.zoomAtual)
+
+    private fun ajustarZoom() {
+        val (menor, maior) = cam.limitesZoom()
+        if (maior <= menor) { aviso("Esta lente não tem zoom"); return }
+        val barra = SeekBar(this).apply {
+            max = 100
+            progress = ((cam.zoomAtual - menor) / (maior - menor) * 100).toInt()
+            setPadding(dp(28), dp(16), dp(28), dp(16))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, p: Int, u: Boolean) {
+                    if (!u) return
+                    cam.zoom(menor + (maior - menor) * p / 100f)
+                    btZoom.text = rotuloZoom()
+                }
+                override fun onStartTrackingTouch(s: SeekBar) {}
+                override fun onStopTrackingTouch(s: SeekBar) {}
+            })
+        }
+        val d = AlertDialog.Builder(this)
+            .setTitle("Zoom")
+            .setView(barra)
+            .setPositiveButton("Pronto", null)
+            .setNeutralButton("Voltar para 1×") { _, _ -> cam.zoom(1f) }
+            .setOnDismissListener { btZoom.text = rotuloZoom(); prefs.edit().putFloat("zoom", cam.zoomAtual).apply() }
+            .show()
+        // deixa ver a quadra enquanto mexe no zoom
+        d.window?.apply { setDimAmount(0f); setGravity(Gravity.BOTTOM) }
     }
 
     private fun escolherVencedor() {
@@ -719,6 +798,7 @@ class GravarActivity : AppCompatActivity() {
         if (cam.lentes.size < 2) { aviso("Este celular mostra só uma câmera traseira para apps"); return }
         cam.idx = (cam.idx + 1) % cam.lentes.size
         fpsConferido = false
+        fpsReal = 0
         val et = runCatching { cam.montar() }.getOrElse { "erro ao trocar" }
         tvEtiqueta.text = et
         tvAviso.visibility = View.GONE
@@ -730,7 +810,7 @@ class GravarActivity : AppCompatActivity() {
     private fun explicarPalma() {
         AlertDialog.Builder(this)
             .setTitle("Acertar os dois celulares")
-            .setMessage("1. Comece a gravar nos dois celulares.\n2. Fique na frente das duas câmeras e bata uma palma forte.\n3. Na mesma hora, toque em Palma neste celular.\n\nNa edição, o som da palma junta os dois vídeos no ponto certo. O outro celular usa o código #${j.codigo}.")
+            .setMessage("1. Comece a gravar nos dois celulares.\n2. Fique na frente das duas câmeras e bata uma palma forte.\n3. Na mesma hora, toque em Palma neste celular.\n\nNo fim, envie os vídeos do outro celular para este e toque em Juntar outro ângulo. O app acerta os dois pelo som. O outro celular usa o código #${j.codigo}.")
             .setPositiveButton("Entendi", null)
             .show()
     }

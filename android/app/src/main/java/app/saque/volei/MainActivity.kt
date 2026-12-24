@@ -6,6 +6,7 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
@@ -21,18 +22,39 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val col = vertical().apply { setPadding(dp(18), dp(24), dp(18), dp(32)) }
 
-        col.addView(texto("Saque", 40f, Cor.LARANJA, negrito = true, cond = true))
-        col.addView(texto("Grave os jogos de vôlei com placar e marque os melhores lances.", 17f, Cor.MUDO))
+        val topo = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
+        topo.addView(bola(), lp(dp(52), dp(52)).margem(this, dir = 12))
+        val marca = vertical()
+        marca.addView(texto("SAQUE", 40f, Cor.REDE, cond = true).apply { includeFontPadding = false })
+        marca.addView(texto("Seu jogo de vôlei, gravado", 15f, Cor.MUDO))
+        topo.addView(marca)
+        col.addView(topo)
 
-        col.addView(texto("Pronto para o jogo", 15f, Cor.MUDO, negrito = true).apply { setPadding(0, dp(22), 0, dp(8)) })
-        col.addView(cartao("Gravar agora", "Comece um jogo e grave com placar", Cor.PERIGO) {
-            startActivity(Intent(this, NovoJogoActivity::class.java))
-        }, lp().margem(this, baixo = 10))
-        col.addView(cartao("Conectar como câmera", "Filme o mesmo jogo de outro ângulo com um segundo celular", Cor.QUADRA) {
-            pedirCodigo()
+        // cartão principal: a bola sai pelo canto
+        val principal = FrameLayout(this).apply {
+            background = degrade(Cor.DESTAQUE, 0xFFFFB800.toInt(), dp(24).toFloat())
+            clipToOutline = true
+            isClickable = true
+            toque(24)
+            setOnClickListener { startActivity(Intent(this@MainActivity, NovoJogoActivity::class.java)) }
+        }
+        principal.addView(bola(), FrameLayout.LayoutParams(dp(170), dp(170), Gravity.END or Gravity.BOTTOM).apply { setMargins(0, 0, -dp(38), -dp(46)) })
+        val dentro = vertical().apply { setPadding(dp(20), dp(20), dp(120), dp(22)) }
+        dentro.addView(texto("Gravar agora", 32f, Cor.NOITE, cond = true))
+        dentro.addView(texto("Placar, lances e câmera lenta", 16f, Cor.NOITE, negrito = true))
+        principal.addView(dentro, FrameLayout.LayoutParams(MATCH, WRAP))
+        col.addView(principal, lp().margem(this, cima = 22, baixo = 12))
+        col.addView(vertical().apply {
+            background = fundo(Cor.QUADRA, dp(20).toFloat(), dp(1), Cor.LINHA)
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            addView(texto("Usar como segunda câmera", 22f, Cor.REDE, cond = true))
+            addView(texto("Filme o mesmo jogo de outro ângulo", 15f, Cor.MUDO))
+            isClickable = true
+            toque(20)
+            setOnClickListener { pedirCodigo() }
         })
 
-        col.addView(texto("Meus jogos", 15f, Cor.MUDO, negrito = true).apply { setPadding(0, dp(24), 0, dp(8)) })
+        col.addView(texto("Meus jogos", 24f, Cor.REDE, cond = true).apply { setPadding(0, dp(28), 0, dp(8)) })
         lista = vertical()
         col.addView(lista)
 
@@ -45,15 +67,6 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         montarLista()
-    }
-
-    private fun cartao(titulo: String, sub: String, cor: Int, acao: () -> Unit) = vertical().apply {
-        background = fundo(cor, dp(16).toFloat())
-        setPadding(dp(18), dp(18), dp(18), dp(18))
-        addView(texto(titulo, 24f, Cor.REDE, negrito = true, cond = true))
-        addView(texto(sub, 15f, Cor.REDE))
-        isClickable = true
-        setOnClickListener { acao() }
     }
 
     private fun pedirCodigo() {
@@ -87,7 +100,8 @@ class MainActivity : AppCompatActivity() {
         val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
         for (j in jogos) {
             val c = vertical().apply {
-                background = fundo(Cor.QUADRA, dp(14).toFloat())
+                background = fundo(Cor.QUADRA, dp(18).toFloat())
+                toque(18)
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 isClickable = true
                 setOnClickListener { abrir(j) }
@@ -101,7 +115,7 @@ class MainActivity : AppCompatActivity() {
             c.addView(texto(linha, 16f))
             val status = (if (j.encerrado) "Encerrado" else "Em andamento") + " · " + fmt.format(Date(j.criado)) +
                 " · ${j.eventos.count { it.tipo == "lance" }} lances"
-            c.addView(texto(status, 13f, if (j.encerrado) Cor.MUDO else Cor.BOLA))
+            c.addView(texto(status, 13f, if (j.encerrado) Cor.MUDO else Cor.ALERTA))
             lista.addView(c, lp().margem(this, baixo = 10))
         }
     }

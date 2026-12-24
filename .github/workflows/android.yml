@@ -7,6 +7,11 @@ on:
       - "android/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
+    inputs:
+      chave_nova:
+        description: "Criar uma chave nova (quem já tem o app precisa desinstalar antes de atualizar)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -36,10 +41,21 @@ jobs:
           path: ~/.saque-chave
           key: saque-chave-v1
 
+      # O cache do GitHub apaga o que fica dias sem uso. O lugar seguro da chave é o segredo SAQUE_KEYSTORE_B64.
+      # Sem a chave antiga, para aqui: uma chave trocada sem aviso impede a atualização do app.
       - name: Preparar a chave de assinatura
+        env:
+          CHAVE_B64: ${{ secrets.SAQUE_KEYSTORE_B64 }}
+          CHAVE_NOVA: ${{ inputs.chave_nova }}
         run: |
           mkdir -p ~/.saque-chave
-          if [ ! -f ~/.saque-chave/saque.keystore ]; then
+          if [ -n "$CHAVE_B64" ]; then
+            echo "$CHAVE_B64" | base64 -d > ~/.saque-chave/saque.keystore
+          elif [ ! -f ~/.saque-chave/saque.keystore ]; then
+            if [ "$CHAVE_NOVA" != "true" ]; then
+              echo "::error::A chave de assinatura sumiu do cache. Rode de novo marcando 'Criar uma chave nova'; o app antigo terá de ser desinstalado."
+              exit 1
+            fi
             keytool -genkeypair -keystore ~/.saque-chave/saque.keystore -alias saque \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass saque-app -keypass saque-app -dname "CN=Saque"

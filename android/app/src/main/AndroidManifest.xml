@@ -34,5 +34,10 @@
         <activity
             android:name=".JogoActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density" />
+
+        <activity
+            android:name=".DuploActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
+            android:screenOrientation="sensorLandscape" />
     </application>
 </manifest>

@@ -30,10 +30,31 @@ class Linha(c: Context) : View(c) {
                 "palma" -> { tinta.color = Cor.OK; cv.drawCircle(px, h / 2, h * 0.22f, tinta) }
             }
         }
-        tinta.color = Cor.LARANJA
+        tinta.color = Cor.DESTAQUE
         for (e in j.eventos) if (e.tipo == "lance") cv.drawCircle(x(e.hora), h / 2, h * 0.3f, tinta)
         tinta.color = Cor.PERIGO
         val pa = x(agora)
         cv.drawRect(pa - 2f, 0f, pa + 2f, h, tinta)
+    }
+}
+
+/* linhas de terços e o centro, para enquadrar a quadra (não sai no vídeo) */
+class Grade(c: Context) : View(c) {
+    private val tinta = Paint().apply { color = 0x66FFFFFF; strokeWidth = c.dp(1).toFloat() }
+
+    override fun onDraw(cv: Canvas) {
+        super.onDraw(cv)
+        // a imagem da câmera é 16:9, centralizada na tela
+        val w = minOf(width.toFloat(), height * 16f / 9f)
+        val h = w * 9f / 16f
+        val x0 = (width - w) / 2
+        val y0 = (height - h) / 2
+        for (i in 1..2) {
+            cv.drawLine(x0 + w * i / 3, y0, x0 + w * i / 3, y0 + h, tinta)
+            cv.drawLine(x0, y0 + h * i / 3, x0 + w, y0 + h * i / 3, tinta)
+        }
+        val m = context.dp(10).toFloat()
+        cv.drawLine(width / 2f - m, height / 2f, width / 2f + m, height / 2f, tinta)
+        cv.drawLine(width / 2f, height / 2f - m, width / 2f, height / 2f + m, tinta)
     }
 }

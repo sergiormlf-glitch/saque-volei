@@ -36,7 +36,7 @@ class NovoJogoActivity : AppCompatActivity() {
     private var corB = CORES_TIMES[1].second
     private var som = true
     private var dois = false
-    private var qualidade = "1080p30"
+    private var qualidade = "1080p60"
 
     private lateinit var conteudo: FrameLayout
     private lateinit var tvPasso: TextView
@@ -54,7 +54,7 @@ class NovoJogoActivity : AppCompatActivity() {
         som = prefs.getBoolean("som", true)
         esporte = prefs.getInt("esporte", 0)
         modo = prefs.getString("modo", "Amistoso") ?: "Amistoso"
-        qualidade = prefs.getString("qualidade", "1080p30") ?: "1080p30"
+        qualidade = prefs.getString("qualidade", "1080p60") ?: "1080p60"
 
         val raiz = vertical().apply { setPadding(dp(18), dp(16), dp(18), dp(16)) }
         val topo = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
@@ -67,7 +67,7 @@ class NovoJogoActivity : AppCompatActivity() {
         raiz.addView(barra, lp(MATCH, dp(6)).margem(this, cima = 6, baixo = 12))
         conteudo = FrameLayout(this)
         raiz.addView(ScrollView(this).apply { addView(conteudo) }, lp(MATCH, 0, 1f))
-        btSeguir = botao("Continuar", Cor.LARANJA, Cor.NOITE, 20f) { seguir() }
+        btSeguir = botao("Continuar", Cor.DESTAQUE, Cor.NOITE, 20f) { seguir() }
         raiz.addView(btSeguir, lp(MATCH, dp(56)).margem(this, cima = 10))
         setContentView(raiz)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -102,7 +102,7 @@ class NovoJogoActivity : AppCompatActivity() {
         tvPasso.text = (if (codigoExtra != null) "Câmera extra" else "Gravar agora") + " · Passo $passo de $total"
         barra.removeAllViews()
         for (i in 1..total) {
-            barra.addView(View(this).apply { background = fundo(if (i <= passo) Cor.LARANJA else Cor.QUADRA, dp(3).toFloat()) },
+            barra.addView(View(this).apply { background = fundo(if (i <= passo) Cor.DESTAQUE else Cor.QUADRA, dp(3).toFloat()) },
                 lp(0, MATCH, 1f).margem(this, esq = 2, dir = 2))
         }
         conteudo.removeAllViews()
@@ -132,7 +132,7 @@ class NovoJogoActivity : AppCompatActivity() {
     }
 
     private fun opcao(t: String, sub: String, marcado: Boolean, acao: () -> Unit) = vertical().apply {
-        background = fundo(if (marcado) Cor.LINHA else Cor.QUADRA, dp(14).toFloat(), if (marcado) dp(2) else 0, Cor.LARANJA)
+        background = fundo(if (marcado) Cor.LINHA else Cor.QUADRA, dp(14).toFloat(), if (marcado) dp(2) else 0, Cor.DESTAQUE)
         setPadding(dp(14), dp(12), dp(14), dp(12))
         addView(texto(t, 20f, Cor.REDE, negrito = true, cond = true))
         addView(texto(sub, 14f, Cor.MUDO))
@@ -184,7 +184,7 @@ class NovoJogoActivity : AppCompatActivity() {
         for ((nomeCor, cor) in CORES_TIMES) {
             val b = TextView(this).apply {
                 contentDescription = nomeCor
-                background = fundo(cor, dp(18).toFloat(), if (cor == atual) dp(3) else dp(1), if (cor == atual) Cor.LARANJA else Cor.LINHA)
+                background = fundo(cor, dp(18).toFloat(), if (cor == atual) dp(3) else dp(1), if (cor == atual) Cor.DESTAQUE else Cor.LINHA)
                 isClickable = true
                 setOnClickListener { lerCampos(); escolher(cor); mostrar() }
             }
@@ -204,12 +204,11 @@ class NovoJogoActivity : AppCompatActivity() {
     private fun passoExtra(): View {
         val c = vertical()
         c.addView(titulo("Câmera extra do jogo #$codigoExtra"))
-        c.addView(texto("Este celular só grava. O placar e os lances ficam no celular principal.\n\nNesta versão o código serve para juntar os vídeos depois: os arquivos levam o mesmo código e a hora certa. A ligação direta entre os dois celulares vem numa próxima versão.", 16f, Cor.MUDO))
+        c.addView(texto("Este celular só grava. O placar e os lances ficam no celular principal.\n\nNo fim, abra este jogo e toque em Enviar os vídeos. No celular principal, toque em Juntar outro ângulo. O som fica sempre ligado, porque é por ele que o app acerta os dois vídeos.", 16f, Cor.MUDO))
         c.addView(secao("Nome do jogo"))
         val n = campo(nome, "Ex.: Final do torneio")
         campoNome = n
         c.addView(n)
-        c.addView(chave("Gravar com som", som) { som = it }, lp().margem(this, cima = 18))
         return c
     }
 
@@ -218,9 +217,10 @@ class NovoJogoActivity : AppCompatActivity() {
         c.addView(titulo("Prepare o celular"))
         c.addView(secao("Qualidade do vídeo"))
         val quals = listOf(
-            Triple("1080p · 30 quadros", "Recomendado. Cerca de 5,5 GB por hora", "1080p30"),
-            Triple("1080p · 60 quadros", "Câmera lenta melhor. Cerca de 9 GB por hora", "1080p60"),
-            Triple("4K · 30 quadros", "Mais detalhe, esquenta mais. Cerca de 18 GB por hora", "4k30")
+            Triple("1080p · 60 quadros", "Recomendado: tem câmera lenta. Cerca de 9 GB por hora", "1080p60"),
+            Triple("4K · 30 quadros", "Mais detalhe, sem câmera lenta. Cerca de 18 GB por hora", "4k30"),
+            Triple("4K · 60 quadros", "Detalhe e câmera lenta, se o celular aceitar. Esquenta mais. Cerca de 27 GB por hora", "4k60"),
+            Triple("1080p · 30 quadros", "Para ginásio escuro, sem câmera lenta. Cerca de 5,5 GB por hora", "1080p30")
         )
         for ((t, sub, q) in quals) c.addView(opcao(t, sub, qualidade == q) { qualidade = q }, lp().margem(this, baixo = 8))
         c.addView(secao("Conferência"))
@@ -233,7 +233,7 @@ class NovoJogoActivity : AppCompatActivity() {
         c.addView(item(batOk, "Bateria", if (pct < 0) "Não consegui ler" else "$pct%" + if (plug) ", carregando" else if (!batOk) ". Um jogo inteiro gasta muito: ligue o carregador" else ""))
 
         val livre = runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(0L)
-        val taxa = when (qualidade) { "4k30" -> 40.3e6; "1080p60" -> 20.3e6; else -> 12.3e6 }
+        val taxa = when (qualidade) { "4k30" -> 40.3e6; "4k60" -> 60.3e6; "1080p60" -> 20.3e6; else -> 12.3e6 }
         val horas = livre * 8.0 / taxa / 3600.0
         c.addView(item(horas >= 2, "Armazenamento", "Livre: %.1f GB, cabem umas %.1f horas de vídeo".format(Locale("pt", "BR"), livre / 1e9, horas)))
 
@@ -251,7 +251,7 @@ class NovoJogoActivity : AppCompatActivity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
             gravity = Gravity.CENTER_VERTICAL
         }
-        l.addView(texto(if (ok) "✓" else "!", 24f, if (ok) Cor.OK else Cor.BOLA, negrito = true).apply { gravity = Gravity.CENTER }, lp(dp(36), WRAP))
+        l.addView(texto(if (ok) "✓" else "!", 24f, if (ok) Cor.OK else Cor.ALERTA, negrito = true).apply { gravity = Gravity.CENTER }, lp(dp(36), WRAP))
         val col = vertical()
         col.addView(texto(t, 17f, Cor.REDE, negrito = true))
         col.addView(texto(sub, 14f, Cor.MUDO))
@@ -281,7 +281,7 @@ class NovoJogoActivity : AppCompatActivity() {
             papel = if (extra) "extra" else if (dois) "principal" else "unico",
             times = arrayOf(timeA, timeB),
             cores = intArrayOf(corA, corB),
-            som = som,
+            som = som || dois || extra,   // o som acerta os dois vídeos
             criado = System.currentTimeMillis()
         )
         Repo.salvar(this, j)

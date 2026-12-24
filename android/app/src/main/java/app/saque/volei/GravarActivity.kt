@@ -441,7 +441,7 @@ class GravarActivity : AppCompatActivity() {
             retomar = true
             gravacao?.stop()
         }
-        Repo.salvar(this, j)
+        Repo.salvarGravacao(this, j)
         super.onStop()
     }
 
@@ -605,7 +605,7 @@ class GravarActivity : AppCompatActivity() {
         return a
     }
 
-    private fun salvar() = Repo.salvar(this, j)
+    private fun salvar() = Repo.salvarGravacao(this, j)
 
     private fun tocar() = window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
 
@@ -720,6 +720,9 @@ class GravarActivity : AppCompatActivity() {
         }
         itens += "Trocar a câmera (lente)" to { trocarLente() }
         if (j.doisCelulares) itens += "Como acertar os dois celulares" to { explicarPalma() }
+        itens += "O que este celular aceita gravar" to {
+            AlertDialog.Builder(this).setTitle("O que este celular aceita").setMessage(cam.relatorio()).setPositiveButton("Fechar", null).show()
+        }
         itens += "Liberar espaço (abrir armazenamento)" to {
             runCatching { startActivity(Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }
         }

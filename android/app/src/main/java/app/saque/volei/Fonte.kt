@@ -1,5 +1,6 @@
 package app.saque.volei
 
+import android.os.Build
 import android.content.ContentValues
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -111,6 +112,24 @@ class CameraCelular(private val act: AppCompatActivity) : FonteVideo {
             .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?.any { it.upper >= 60 } ?: false
     }.getOrDefault(false)
+
+    /* resumo do que o fabricante libera para apps em cada lente (para saber por que não saem 60 quadros) */
+    fun relatorio(): String {
+        val sb = StringBuilder("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n")
+        for ((i, l) in lentes.withIndex()) runCatching {
+            val c = Camera2CameraInfo.from(l)
+            sb.append("\nCâmera ${i + 1}" + (if (i == idx) " (em uso)" else "") + "\n")
+            val q = Recorder.getVideoCapabilities(l).getSupportedQualities(DynamicRange.SDR)
+            sb.append("Qualidades: " + listOf(Quality.UHD to "4K", Quality.FHD to "1080p", Quality.HD to "720p").filter { it.first in q }.joinToString { it.second } + "\n")
+            sb.append("60 quadros normal: " + (if (aceita60(l)) "sim" else "não") + "\n")
+            val faixas = c.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            sb.append("Quadros: " + (faixas?.joinToString { "${it.lower}-${it.upper}" } ?: "?") + "\n")
+            val m = c.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val rapidas = m?.highSpeedVideoSizes?.map { t -> "${t.height}p até " + m.getHighSpeedVideoFpsRangesFor(t).maxOf { it.upper } }?.distinct()
+            sb.append("Alta velocidade: " + (if (rapidas.isNullOrEmpty()) "não" else rapidas.joinToString()) + "\n")
+        }
+        return sb.toString()
+    }
 
     /* ---------- zoom e controle da imagem ---------- */
 

@@ -179,6 +179,26 @@ object Repo {
     fun carregar(c: Context, id: String): Jogo? =
         runCatching { Jogo.de(JSONObject(File(pasta(c), "$id.json").readText())) }.getOrNull()
 
+    /*
+     * Salva o jogo da tela de gravação sem apagar o que outra tela registrou nesse meio tempo
+     * (vídeos dos lances e segundo ângulo): ela ainda salva uns segundos depois de Finalizar.
+     */
+    @Synchronized
+    fun salvarGravacao(c: Context, j: Jogo) {
+        if (!existe(c, j.id)) return   // o jogo foi apagado: não recria
+        carregar(c, j.id)?.let { d ->
+            val antes = d.eventos.associateBy { it.id }
+            for (e in j.eventos) antes[e.id]?.let { x ->
+                if (e.corte.isEmpty()) e.corte = x.corte
+                if (e.corteLento.isEmpty()) e.corteLento = x.corteLento
+                e.lenta = e.lenta || x.lenta
+            }
+            j.angulos.clear(); j.angulos.addAll(d.angulos)
+            j.ancoras.clear(); j.ancoras.addAll(d.ancoras)
+        }
+        salvar(c, j)
+    }
+
     /* lê, muda e grava de uma vez, para duas tarefas em segundo plano não apagarem o trabalho uma da outra */
     @Synchronized
     fun mudar(c: Context, id: String, f: (Jogo) -> Unit): Jogo? {

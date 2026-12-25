@@ -107,6 +107,8 @@ class JogoActivity : AppCompatActivity() {
             tvCortes = tv
             col.addView(tv, lp().margem(this, baixo = 8))
         }
+        if (!j.extra && !cortando && lances.any { it.corte.isNotEmpty() })
+            col.addView(botao("Melhores momentos, com placar", Cor.DESTAQUE, Cor.NOITE, 17f) { fazerMelhores() }, lp(MATCH, dp(50)).margem(this, baixo = 10))
         lances.forEachIndexed { i, e ->
             val c = cartao()
             val onde = if (e.parte > 0) "Parte ${e.parte} · ${tempo(e.tVideo)}" else "fora da gravação"
@@ -307,7 +309,44 @@ class JogoActivity : AppCompatActivity() {
         if (d != null) aviso(if (feitos == total) "Vídeos prontos em Movies/Saque/Dois angulos" else "Montei $feitos de $total. Abra Editar as 2 imagens para ver os que faltam")
     }
 
+    private var melhores: Melhores? = null
+
+    /* todos os lances em um vídeo só, com o placar, e já oferece para enviar */
+    private fun fazerMelhores() {
+        if (melhores != null || montagem != null) return
+        val app = applicationContext
+        val lista = j.momentos { Montagem.duracao(app, it) }
+        if (lista.isEmpty()) { aviso("Os vídeos dos lances não estão mais no celular"); return }
+        val tmp = java.io.File(cacheDir, "melhores.mp4")
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        fun fechar(d: AlertDialog) {
+            melhores = null
+            d.dismiss()
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        val d = AlertDialog.Builder(this).setTitle("Juntando ${lista.size} ${if (lista.size == 1) "lance" else "lances"}")
+            .setMessage("Começando…").setCancelable(false)
+            .setNegativeButton("Parar") { _, _ -> melhores?.cancelar(); melhores = null; window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }.show()
+        melhores = Melhores(app, j, lista, tmp, { d.setMessage("$it%") }) { erro ->
+            if (erro != null) { tmp.delete(); fechar(d); aviso("Não consegui juntar os lances (confira o espaço livre)"); return@Melhores }
+            val nome = j.nomeArquivo(0).substringBefore("_parte0") + "_melhores_" + System.currentTimeMillis() / 1000
+            Thread {
+                val u = runCatching { Melhores.paraGaleria(app, tmp, nome) }.getOrNull()
+                tmp.delete()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    fechar(d)
+                    if (u == null) { aviso("Não consegui salvar o vídeo (confira o espaço livre)"); return@runOnUiThread }
+                    aviso("Salvo em Movies/Saque/Melhores")
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4")
+                        .putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Enviar os melhores momentos"))
+                }
+            }.start()
+        }.also { it.comecar() }
+    }
+
     override fun onDestroy() {
+        melhores?.cancelar()
         montagem?.cancelar()
         super.onDestroy()
     }

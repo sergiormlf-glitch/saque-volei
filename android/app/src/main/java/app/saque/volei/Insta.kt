@@ -297,6 +297,13 @@ object Insta {
                 it.lance == e.id || (it.dur > 0 && e.hora in it.horaIni..(it.horaIni + it.dur)) }
     }.sortedBy { it.hora }
 
+    private const val EM_360 = "A câmera está em 360 (imagem redonda). Na câmera, troque para LENTE ÚNICA, em 1080p ou 4K"
+
+    private fun quadrado(m: MediaMetadataRetriever): Boolean {
+        val w = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+        return w != null && w == m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+    }
+
     /*
      * Traz da câmera só o trecho de cada lance, sem perder qualidade, e junta ao jogo como outro ângulo.
      * Devolve quantos trouxe. O acerto fino é feito depois pelo som; o palpite pela hora fica guardado
@@ -320,6 +327,8 @@ object Insta {
             val abertas = ArrayList<MediaDataSource>()
             try {
             for (u in urls) abertas += fonte(c, u, progresso)
+            if (abertas.any { x -> MediaMetadataRetriever().let { m -> m.setDataSource(x); quadrado(m).also { m.release() } } })
+                throw Falha(EM_360)
             val duracoes = abertas.map { duracao(it) }
             val total = duracoes.sum()
             var ini = if (total + 15_000 < parou - x.inicio) parou - total else x.inicio
@@ -364,6 +373,11 @@ object Insta {
             if (urls.isEmpty()) throw Falha("Não achei esta gravação no cartão da câmera")
             if (urls.any { it.endsWith(".insv", true) })
                 throw Falha("A câmera gravou em 360. Exporte o vídeo no app da Insta360 e use Juntar outro ângulo. Da próxima vez, use o modo de uma lente só.")
+            // 360 com nome .mp4: olha o tamanho da imagem antes de copiar gigabytes
+            urls.firstOrNull()?.let { u ->
+                val em360 = runCatching { Leitor(u).use { x -> MediaMetadataRetriever().let { m -> m.setDataSource(x); quadrado(m).also { m.release() } } } }.getOrDefault(false)
+                if (em360) throw Falha(EM_360)
+            }
             x to urls
         }
         fun veio(u: String) = j.angulos.find { it.arquivo == nome(u) }
@@ -572,6 +586,8 @@ object Insta {
                 val fps = (m(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toDoubleOrNull() ?: 0.0) * 1000 / ms.coerceAtLeast(1)
                 val som = m(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != null
                 if (ms == 0L) { l += false to "O vídeo veio, mas o celular não conseguiu ler"; return l }
+                // em 360 cada lente grava uma imagem redonda, num quadro quadrado, às vezes com nome .mp4
+                if (quadrado(r)) { l += false to EM_360; runCatching { r.release() }; return l }
                 l += (fps > 45) to "Imagem: ${m(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)}x${m(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)} a ${Math.round(fps)} quadros" + if (fps > 45) "" else " (para câmera lenta, use 60)"
                 l += som to if (som) "Som: tem" else "Som: NÃO tem. Ligue o microfone da câmera"
                 runCatching { r.release() }
@@ -611,7 +627,7 @@ fun Activity.conectarInsta(fim: (Boolean) -> Unit) {
             setPadding(dp(22), dp(14), dp(22), dp(14))
         }
         AlertDialog.Builder(this).setTitle("Conectar a Insta360")
-            .setMessage("1. Ligue a câmera e escolha vídeo de uma lente só, com som.\n2. Na câmera, abra Configurações e Wi-Fi: ligue e veja a senha.\n3. Digite a senha aqui, toque em Conectar e escolha a câmera na janela do Android.\n\nFeche o app da Insta360 antes.")
+            .setMessage("1. Na câmera: LENTE ÚNICA (não 360), 1080p ou 4K, 60 quadros, som ligado e estabilização ligada, se aparecer.\n2. Na câmera, abra Configurações e Wi-Fi: ligue e veja a senha.\n3. Digite a senha aqui, toque em Conectar e escolha a câmera na janela do Android.\n\nFeche o app da Insta360 antes.")
             .setView(campo)
             .setPositiveButton("Conectar") { _, _ ->
                 val senha = campo.text.toString().trim()
